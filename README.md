@@ -51,5 +51,7 @@ ever sees the files.
 
 ## Status
 
-MVP scaffold. Pairing, folder grants and the Drive-upload path are the first
-milestones; see `docs/ARCHITECTURE.md`.
+Steps 1–4 done in code: scaffold, pairing screen + folder grants,
+file listing, and chunked Drive upload. Step 5 is the test on the
+user's own phone (install, pair, grant the Eden folder, list, then
+upload one file). See `docs/SETUP.md`.
