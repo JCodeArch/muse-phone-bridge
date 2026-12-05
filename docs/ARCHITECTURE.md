@@ -44,10 +44,21 @@ No relay server is used in the MVP, so no third party ever holds the files.
 
 ## Permissions (Android)
 
-- No storage permission is requested. Access comes only from the folder
-  picker (SAF), which is the Android-approved way to grant folder access.
+- V1 used only the folder picker (SAF). V2 adds the system permission
+  **All files access** (`MANAGE_EXTERNAL_STORAGE`): the app asks Android
+  to open Settings, and the user turns on "Allow access to all files"
+  for Muse Bridge. With it, the app can read any directory on shared
+  storage with the plain File API. Other apps' private data stays out.
 - `INTERNET` — only to upload to the user's own Drive.
 - No contacts, SMS, location, camera or microphone permissions.
+
+## Paired channel (Drive relay)
+
+Muse cannot open a connection to the phone, so commands travel through
+the user's own Google Drive folder "Muse Bridge Commands": Muse writes
+a command file (JSON, with the pairing token), the app reads it, runs
+it against any directory, and writes the result file back. No
+third-party server is involved. See `BridgeCommand.kt`.
 
 ## Security notes
 
