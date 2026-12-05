@@ -15,8 +15,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # The ubuntu runner already ships the Android SDK (ANDROID_SDK_ROOT).
+      # Do not install it again: setup-android's default package list
+      # ("tools") no longer exists and fails the run.
       - name: Build debug APK
         uses: gradle/gradle-build-action@v3
         with:
