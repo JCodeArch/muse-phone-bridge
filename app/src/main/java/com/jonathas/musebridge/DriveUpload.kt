@@ -3,6 +3,7 @@ package com.jonathas.musebridge
 import android.content.Context
 import android.net.Uri
 import com.google.api.client.googleapis.media.MediaHttpUploader
+import com.google.api.client.googleapis.media.MediaHttpUploaderProgressListener
 import com.google.api.client.http.InputStreamContent
 import com.google.api.services.drive.Drive
 import com.google.api.services.drive.model.File
@@ -41,11 +42,13 @@ class DriveUpload(private val context: Context) {
             length = fileSizeBytes
         }
         val request = drive.files().create(metadata, content)
-        val uploader = request.mediaHttpUploader.apply {
+        request.mediaHttpUploader.apply {
             isDirectUploadEnabled = false
             chunkSize = MediaHttpUploader.DEFAULT_CHUNK_SIZE // 256 KB
-            progressListener = MediaHttpUploaderProgressListener { uploader ->
-                onProgress(Progress(uploader.numBytesUploaded, fileSizeBytes))
+            progressListener = object : MediaHttpUploaderProgressListener {
+                override fun progressChanged(uploader: MediaHttpUploader) {
+                    onProgress(Progress(uploader.numBytesUploaded, fileSizeBytes))
+                }
             }
         }
         val created = request.execute()
