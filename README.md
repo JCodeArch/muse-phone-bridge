@@ -39,15 +39,31 @@ upload), because the phone is behind NAT and Muse cannot reach it directly.
 A relay is intentionally out of scope for the MVP — no third-party server
 ever sees the files.
 
+## Install (APK)
+
+Every push to `main` builds a debug APK in GitHub Actions
+(`.github/workflows/build-apk.yml`). Download it from the Actions run
+for the latest commit, under Artifacts: `muse-bridge-debug-apk`.
+Install the APK on the user's own phone, then follow `docs/SETUP.md`
+to pair and grant a folder.
+
+## Docs
+
+- `docs/ARCHITECTURE.md` — pairing, permissions and security model
+- `docs/SETUP.md` — how to build, install and pair
+- `docs/MUSE_CONNECTOR.md` — how Muse talks to the paired phone
+- `docs/V2_PLAN.md` — planned full-phone access (V2, not built yet)
+- `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`
+
 ## Project layout
 
 - `app/` — Android app (Kotlin, minSdk 26, targetSdk 34)
   - `MainActivity.kt` — pairing screen, folder picker, granted-folder list
   - `PairingStore.kt` — pairing token storage (EncryptedSharedPreferences)
   - `FolderGrantStore.kt` — SAF folder URIs the user granted
+  - `FileListing.kt` — list files in a granted folder
+  - `DriveUpload.kt` — chunked, resumable upload of one file to Drive
   - `BridgeService.kt` — the paired file-listing / upload service
-- `docs/ARCHITECTURE.md` — pairing, permissions and security model
-- `docs/SETUP.md` — how to build, install and pair
 
 ## Status
 
