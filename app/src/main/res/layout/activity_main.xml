@@ -34,6 +34,20 @@
         android:layout_marginTop="8dp"
         android:text="Revogar pareamento" />
 
+    <Button
+        android:id="@+id/allFilesButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Liberar acesso a todos os arquivos" />
+
+    <TextView
+        android:id="@+id/allFilesStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="Acesso a todos os arquivos: não liberado" />
+
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -43,17 +57,11 @@
         android:textStyle="bold" />
 
     <TextView
-        android:layout_width="wrap_content"
+        android:id="@+id/folderListText"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="Só as pastas abaixo podem ser lidas. Toque para remover uma." />
-
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/folderList"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="8dp" />
+        android:text="Nenhuma pasta liberada ainda." />
 
     <Button
         android:id="@+id/pickFolderButton"
