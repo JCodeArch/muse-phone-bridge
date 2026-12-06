@@ -31,6 +31,8 @@ class RelayService : Service() {
     // Chunk acknowledgements for file transfers (send command).
     private val ackLock = Object()
     @Volatile private var lastAckIndex = -1
+    // Indices acked by Muse during the current file transfer.
+    private var ackedIndices: MutableSet<Int> = mutableSetOf()
 
     override fun onCreate() {
         super.onCreate()
@@ -132,6 +134,7 @@ class RelayService : Service() {
             if (obj.optString("cmd") == "ack") {
                 synchronized(ackLock) {
                     lastAckIndex = obj.optInt("index", -1)
+                    if (lastAckIndex >= 0) ackedIndices.add(lastAckIndex)
                     ackLock.notifyAll()
                 }
                 return
@@ -148,7 +151,9 @@ class RelayService : Service() {
         relayClient?.sendBlob(encoded)
     }
 
-    /** Streams a file to Muse in 256 KB chunks, waiting for an ack per chunk. */
+    /** Streams a file to Muse in 320 KB chunks, with a window of 5
+     *  chunks in flight: each chunk is acked by Muse, missing acks
+     *  are retried. Larger window = much faster than stop-and-wait. */
     private fun sendFile(path: String) {
         val file = java.io.File(path)
         if (!file.isFile) {
@@ -159,50 +164,41 @@ class RelayService : Service() {
             })
             return
         }
-        val chunkSize = 256 * 1024
+        val chunkSize = 320 * 1024
         val total = ((file.length() + chunkSize - 1) / chunkSize).toInt()
+        val window = 5
         sendBlobJson(org.json.JSONObject().apply {
             put("cmd", "send-start")
             put("name", file.name)
             put("size", file.length())
             put("chunks", total)
         })
+        val acked = mutableSetOf<Int>()
+        synchronized(ackLock) { ackedIndices = acked }
+        val chunks = mutableListOf<String>()
         java.io.FileInputStream(file).use { input ->
             val buf = ByteArray(chunkSize)
-            var index = 0
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break
-                val data = android.util.Base64.encodeToString(
+                chunks.add(android.util.Base64.encodeToString(
                     buf.copyOf(read), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
-                )
-                var sent = false
-                repeat(3) { attempt ->
-                    if (sent) return@repeat
-                    synchronized(ackLock) { lastAckIndex = -1 }
+                ))
+            }
+        }
+        val totalChunks = chunks.size
+        while (acked.size < totalChunks) {
+            val base = (0 until totalChunks).firstOrNull { !acked.contains(it) } ?: break
+            for (i in base until minOf(base + window, totalChunks)) {
+                if (!acked.contains(i)) {
                     sendBlobJson(org.json.JSONObject().apply {
                         put("cmd", "send-chunk")
-                        put("index", index)
-                        put("data", data)
+                        put("index", i)
+                        put("data", chunks[i])
                     })
-                    val deadline = System.currentTimeMillis() + 20_000
-                    synchronized(ackLock) {
-                        while (lastAckIndex != index && System.currentTimeMillis() < deadline) {
-                            ackLock.wait(1000)
-                        }
-                        sent = lastAckIndex == index
-                    }
                 }
-                if (!sent) {
-                    sendBlobJson(org.json.JSONObject().apply {
-                        put("cmd", "send-error")
-                        put("path", path)
-                        put("error", "no ack for chunk $index")
-                    })
-                    return
-                }
-                index++
             }
+            synchronized(ackLock) { ackLock.wait(2000) }
         }
         sendBlobJson(org.json.JSONObject().apply {
             put("cmd", "send-done")
