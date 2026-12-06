@@ -10,6 +10,13 @@ export class RelayRoom {
   constructor(state) {
     this.state = state;
     this.sockets = new Map(); // role -> WebSocket
+    // After hibernation the DO instance is recreated but its sockets
+    // survive: restore the role map from the persisted attachments,
+    // otherwise a peer that connected earlier looks "offline".
+    for (const ws of this.state.getWebSockets()) {
+      const role = ws.deserializeAttachment()?.role;
+      if (role) this.sockets.set(role, ws);
+    }
   }
 
   async fetch(request) {
@@ -29,10 +36,15 @@ export class RelayRoom {
       ws.send(JSON.stringify({ type: "hello-ok" }));
       return;
     }
-    if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong" })); return; }
+    if (msg.type === "ping") {
+      const role = ws.deserializeAttachment()?.role;
+      if (role) this.sockets.set(role, ws);
+      ws.send(JSON.stringify({ type: "pong" })); return;
+    }
     if (msg.type === "blob") {
       const role = ws.deserializeAttachment()?.role;
       if (!role) { ws.close(1008, "no hello"); return; }
+      this.sockets.set(role, ws);
       const other = this.sockets.get(role === "muse" ? "phone" : "muse");
       if (other) other.send(JSON.stringify({ type: "blob", device_id: msg.device_id, data: msg.data }));
       else ws.send(JSON.stringify({ type: "peer-offline" }));
@@ -50,9 +62,8 @@ export class RelayRoom {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/") return new Response("muse-bridge-relay ok\n");
     const deviceId = url.searchParams.get("device_id");
-    if (!deviceId) return new Response("missing device_id", { status: 400 });
+    if (!deviceId) return new Response("muse-bridge-relay ok\n");
     const id = env.RELAY_ROOM.idFromName(deviceId);
     const room = env.RELAY_ROOM.get(id);
     return room.fetch(request);
