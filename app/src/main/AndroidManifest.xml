@@ -13,6 +13,8 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="Muse Bridge"
         android:theme="@style/Theme.Material3.DayNight">
         <activity
@@ -27,5 +29,10 @@
             android:name=".BridgeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <provider
+            android:name=".MuseBridgeProvider"
+            android:authorities="com.jonathas.musebridge"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
