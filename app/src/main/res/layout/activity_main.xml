@@ -46,6 +46,9 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:drawableStart="@drawable/ic_link"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#0E7A5F"
                     android:text="Status do relay"
                     android:textColor="#0F1B2D"
                     android:textSize="18sp"
@@ -88,6 +91,9 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
+                    android:drawableStart="@drawable/ic_refresh"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#FFFFFF"
                     android:text="Reconectar ao relay"
                     app:backgroundTint="#0E7A5F" />
             </LinearLayout>
@@ -109,6 +115,9 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:drawableStart="@drawable/ic_key"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#0E7A5F"
                     android:text="Conexão com o Muse"
                     android:textColor="#0F1B2D"
                     android:textSize="18sp"
@@ -155,6 +164,9 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
+                    android:drawableStart="@drawable/ic_copy"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#FFFFFF"
                     android:text="Copiar chave de pareamento"
                     app:backgroundTint="#0E7A5F" />
 
@@ -192,6 +204,9 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:drawableStart="@drawable/ic_folder"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#0E7A5F"
                     android:text="Acesso aos arquivos"
                     android:textColor="#0F1B2D"
                     android:textSize="18sp"
@@ -210,6 +225,9 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
+                    android:drawableStart="@drawable/ic_folder"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#FFFFFF"
                     android:text="Liberar acesso a todos os arquivos"
                     app:backgroundTint="#0E7A5F" />
 
@@ -218,6 +236,9 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
+                    android:drawableStart="@drawable/ic_folder"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#FFFFFF"
                     android:text="Escolher uma pasta"
                     app:backgroundTint="#0E7A5F" />
 
@@ -250,6 +271,9 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:drawableStart="@drawable/ic_check"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#0E7A5F"
                     android:text="O que o Muse pode pedir"
                     android:textColor="#0F1B2D"
                     android:textSize="18sp"
