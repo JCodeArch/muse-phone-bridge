@@ -1,0 +1,56 @@
+package com.jonathas.musebridge
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+
+/**
+ * V3 relay client (phone side). Connects out over WSS to the relay,
+ * says hello with its device_id, and forwards opaque blobs to/from
+ * Muse. The payloads are end-to-end encrypted before they reach
+ * this class — the relay and this transport never see plaintext.
+ *
+ * The relay URL must be wss:// (TLS). Plain ws:// is refused here.
+ */
+class RelayClient(
+    private val relayUrl: String,
+    private val deviceId: String,
+    private val onBlob: (String) -> Unit,
+    private val onStatus: (String) -> Unit
+) {
+    private val client = OkHttpClient()
+    private var socket: WebSocket? = null
+
+    fun connect() {
+        require(relayUrl.startsWith("wss://")) { "Relay URL must be wss:// (TLS)" }
+        val request = Request.Builder().url(relayUrl).build()
+        socket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onStatus("connected")
+                webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId"}""")
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                // Minimal parse: only the "data" of a blob is forwarded.
+                if (text.contains("\"type\":\"blob\"")) {
+                    val data = text.substringAfter("\"data\":\"").substringBefore("\"")
+                    onBlob(data)
+                }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onStatus("disconnected: ${t.message}")
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onStatus("closed")
+            }
+        })
+    }
+
+    fun sendBlob(base64Data: String) {
+        socket?.send("""{"type":"blob","device_id":"$deviceId","data":"$base64Data"}""")
+    }
+
+    fun disconnect() { socket?.close(1000, "done") }
+}
