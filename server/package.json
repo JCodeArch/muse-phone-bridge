@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.18.0"},"description":"Opaque relay for Muse Bridge: forwards end-to-end encrypted blobs between Muse and one paired phone. Never reads or stores file data.","engines":{"node":">=18"},"main":"relay.js","name":"muse-bridge-relay","scripts":{"start":"node relay.js","test":"node relay.test.js"},"version":"0.1.0"}
