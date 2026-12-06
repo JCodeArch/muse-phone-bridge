@@ -1,0 +1,167 @@
+package com.jonathas.musebridge
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+
+/**
+ * Foreground service that keeps the relay connection alive even when
+ * the app is in the background. It owns the RelayClient, answers
+ * Muse's commands (count / exists / list) and reconnects on failure.
+ *
+ * Status is written to SharedPreferences "relay_state" so the screen
+ * can show it: status = connected | connecting | disconnected,
+ * detail = human text, last_command, updated_at (epoch ms).
+ *
+ * NOTE: commands travel as base64 JSON over TLS (wss) only for now —
+ * the end-to-end encryption layer from docs/V3_IOT_CHANNEL.md is not
+ * in yet. The room is the pairing token: only Muse holding that key
+ * can reach this phone.
+ */
+class RelayService : Service() {
+
+    private var relayClient: RelayClient? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var reconnectAttempt = 0
+
+    override fun onCreate() {
+        super.onCreate()
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(
+            NotificationChannel(
+                "bridge_connection", "Conexões do Muse",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+        )
+        startForeground(
+            2,
+            Notification.Builder(this, "bridge_connection")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Muse Bridge")
+                .setContentText("Conectado ao relay, aguardando comandos do Muse.")
+                .build()
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        connect()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun setStatus(status: String, detail: String) {
+        getSharedPreferences("relay_state", MODE_PRIVATE).edit()
+            .putString("status", status)
+            .putString("detail", detail)
+            .putLong("updated_at", System.currentTimeMillis())
+            .apply()
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(
+            2,
+            Notification.Builder(this, "bridge_connection")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Muse Bridge")
+                .setContentText(detail)
+                .build()
+        )
+    }
+
+    private fun connect() {
+        val token = PairingStore(this).token()
+        val url = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id=$token"
+        setStatus("connecting", "Conectando ao relay...")
+        val client = RelayClient(
+            relayUrl = url,
+            deviceId = token,
+            onBlob = { data -> handleCommand(data) },
+            onStatus = { status ->
+                when {
+                    status == "connected" -> {
+                        reconnectAttempt = 0
+                        setStatus("connected", "Conectado ao relay")
+                        notifyConnection("Muse conectou ao relay.")
+                    }
+                    status.startsWith("disconnected") || status == "closed" -> {
+                        setStatus("disconnected", "Desconectado do relay: $status")
+                        scheduleReconnect()
+                    }
+                    else -> setStatus("connecting", "Relay: $status")
+                }
+            }
+        )
+        relayClient = client
+        client.connect()
+    }
+
+    private fun scheduleReconnect() {
+        reconnectAttempt++
+        val delayMs = minOf(30_000L, 5_000L * reconnectAttempt)
+        handler.postDelayed({ connect() }, delayMs)
+    }
+
+    private fun notifyConnection(text: String) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(
+            1,
+            Notification.Builder(this, "bridge_connection")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Muse Bridge")
+                .setContentText(text)
+                .setAutoCancel(true)
+                .build()
+        )
+    }
+
+    private fun handleCommand(base64Data: String) {
+        Thread {
+            try {
+                val json = String(
+                    android.util.Base64.decode(base64Data, android.util.Base64.URL_SAFE),
+                    Charsets.UTF_8
+                )
+                val cmd = org.json.JSONObject(json)
+                val action = cmd.optString("cmd")
+                val path = cmd.optString("path")
+                val executor = BridgeCommandExecutor(this)
+                val result = org.json.JSONObject()
+                when (action) {
+                    "count" -> result.put("count", executor.count(path))
+                    "exists" -> result.put("exists", executor.exists(path))
+                    "list" -> {
+                        val files = executor.list(path)
+                        val arr = org.json.JSONArray()
+                        for (f in files.take(100)) {
+                            arr.put(org.json.JSONObject().apply {
+                                put("name", f.name)
+                                put("isFolder", f.isFolder)
+                                put("size", f.sizeBytes)
+                            })
+                        }
+                        result.put("files", arr)
+                        result.put("count", files.size)
+                    }
+                    else -> result.put("error", "unknown cmd: $action")
+                }
+                result.put("cmd", action)
+                result.put("path", path)
+                val encoded = android.util.Base64.encodeToString(
+                    result.toString().toByteArray(Charsets.UTF_8),
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+                )
+                relayClient?.sendBlob(encoded)
+                getSharedPreferences("relay_state", MODE_PRIVATE).edit()
+                    .putString("last_command", "$action $path")
+                    .putLong("updated_at", System.currentTimeMillis())
+                    .apply()
+            } catch (e: Exception) {
+                setStatus("connected", "Erro no comando: ${e.message}")
+            }
+        }.start()
+    }
+}
