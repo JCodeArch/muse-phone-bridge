@@ -30,14 +30,14 @@ games and settings installed in the Eden emulator.
 3. Listing: Muse asks the app, through the paired channel, to list the files
    in a granted folder (name, size, date). No file content leaves the phone
    unless the user asks for that specific file.
-4. Upload: when the user asks Muse to back up a file, the app reads that one
-   file from the granted folder and sends it to the destination the user
-   chose (for example their Google Drive folder "Eden Emulador").
+4. Upload: when the user asks Muse to back up a file, Muse asks the
+   app for that one file (command `send`), and Muse uploads it to the
+   destination the user chose (for example their Google Drive folder
+   "Eden Emulador"). The app sends nothing to Drive itself.
 
-The first version uploads through the phone itself (the app holds the Drive
-upload), because the phone is behind NAT and Muse cannot reach it directly.
-A relay is intentionally out of scope for the MVP — no third-party server
-ever sees the files.
+The app is an extension of Muse on the phone: Muse commands it to
+count files, check whether a file exists, list a directory, or hand
+over a file, and Muse does the rest.
 
 ## Install (APK)
 
