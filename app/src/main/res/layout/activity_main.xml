@@ -68,6 +68,21 @@
                     android:text="—" />
 
                 <Button
+                    android:id="@+id/copyKeyButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Copiar chave de pareamento" />
+
+                <ImageView
+                    android:id="@+id/qrCodeImage"
+                    android:layout_width="200dp"
+                    android:layout_height="200dp"
+                    android:layout_gravity="center"
+                    android:layout_marginTop="12dp"
+                    android:contentDescription="QR code de pareamento" />
+
+                <Button
                     android:id="@+id/revokeButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
