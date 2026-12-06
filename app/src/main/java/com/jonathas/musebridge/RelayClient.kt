@@ -33,11 +33,13 @@ class RelayClient(
                 webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId"}""")
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                // Minimal parse: only the "data" of a blob is forwarded.
-                if (text.contains("\"type\":\"blob\"")) {
-                    val data = text.substringAfter("\"data\":\"").substringBefore("\"")
-                    onBlob(data)
-                }
+                // Parse properly: blob payloads are base64 JSON commands.
+                try {
+                    val json = org.json.JSONObject(text)
+                    if (json.optString("type") == "blob") {
+                        onBlob(json.getString("data"))
+                    }
+                } catch (_: Exception) { /* ignore malformed frames */ }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 onStatus("disconnected: ${t.message}")
