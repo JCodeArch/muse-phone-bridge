@@ -48,6 +48,23 @@ class MainActivity : AppCompatActivity() {
         anyDirectoryAccess = AnyDirectoryAccess()
 
         findViewById<TextView>(R.id.pairingCode).text = pairingStore.token()
+        findViewById<Button>(R.id.copyKeyButton).setOnClickListener {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Muse Bridge key", pairingStore.token()))
+            findViewById<TextView>(R.id.statusText).text = "Chave copiada. Cole no chat com o Muse."
+        }
+        // QR code with the pairing link, so Muse can pair by scanning.
+        try {
+            val link = PairingMethods(pairingStore).pairingLink()
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(link, com.google.zxing.BarcodeFormat.QR_CODE, 400, 400)
+            val bitmap = android.graphics.Bitmap.createBitmap(400, 400, android.graphics.Bitmap.Config.RGB_565)
+            for (x in 0 until 400) for (y in 0 until 400) {
+                bitmap.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+            }
+            findViewById<android.widget.ImageView>(R.id.qrCodeImage).setImageBitmap(bitmap)
+        } catch (e: Exception) {
+            findViewById<TextView>(R.id.statusText).text = "Não foi possível gerar o QR code."
+        }
         findViewById<Button>(R.id.allFilesButton).setOnClickListener {
             val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
             intent.data = Uri.parse("package:$packageName")
