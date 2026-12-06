@@ -26,6 +26,102 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pairingStore: PairingStore
     private lateinit var folderGrantStore: FolderGrantStore
     private lateinit var anyDirectoryAccess: AnyDirectoryAccess
+    private var relayClient: RelayClient? = null
+
+    private val requestNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* result shown via relay status; notification is best-effort */ }
+
+    private fun notifyConnection(text: String) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val channelId = "bridge_connection"
+        val channel = android.app.NotificationChannel(
+            channelId, "Conexões do Muse", android.app.NotificationManager.IMPORTANCE_DEFAULT
+        )
+        manager.createNotificationChannel(channel)
+        val notification = android.app.Notification.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Muse Bridge")
+            .setContentText(text)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(1, notification)
+    }
+
+    // Relay deployed 2026-12-06: wss://muse-bridge-relay.jonathas-js.workers.dev
+    // The room (device_id) is the pairing token, so only Muse holding
+    // that key can reach this phone. NOTE: this first wiring sends
+    // commands as base64 JSON over TLS (wss) only — the end-to-end
+    // encryption layer from docs/V3_IOT_CHANNEL.md is not in yet.
+    private fun connectRelay() {
+        val deviceId = pairingStore.token()
+        val url = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id=$deviceId"
+        val client = RelayClient(
+            relayUrl = url,
+            deviceId = deviceId,
+            onBlob = { data -> handleRelayCommand(data) },
+            onStatus = { status ->
+                runOnUiThread {
+                    findViewById<TextView>(R.id.relayStatus).text = "Relay: $status"
+                }
+                if (status == "connected") {
+                    notifyConnection("Muse conectou ao relay.")
+                }
+            }
+        )
+        relayClient = client
+        client.connect()
+    }
+
+    private fun handleRelayCommand(base64Data: String) {
+        Thread {
+            try {
+                val json = String(
+                    android.util.Base64.decode(base64Data, android.util.Base64.URL_SAFE),
+                    Charsets.UTF_8
+                )
+                val cmd = org.json.JSONObject(json)
+                val action = cmd.optString("cmd")
+                val path = cmd.optString("path")
+                val executor = BridgeCommandExecutor(this)
+                val result = org.json.JSONObject()
+                when (action) {
+                    "count" -> result.put("count", executor.count(path))
+                    "exists" -> result.put("exists", executor.exists(path))
+                    "list" -> {
+                        val files = executor.list(path)
+                        val arr = org.json.JSONArray()
+                        for (f in files.take(100)) {
+                            arr.put(org.json.JSONObject().apply {
+                                put("name", f.name)
+                                put("isFolder", f.isFolder)
+                                put("size", f.sizeBytes)
+                            })
+                        }
+                        result.put("files", arr)
+                        result.put("count", files.size)
+                    }
+                    else -> result.put("error", "unknown cmd: $action")
+                }
+                result.put("cmd", action)
+                result.put("path", path)
+                val encoded = android.util.Base64.encodeToString(
+                    result.toString().toByteArray(Charsets.UTF_8),
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+                )
+                relayClient?.sendBlob(encoded)
+                runOnUiThread {
+                    findViewById<TextView>(R.id.relayStatus).text =
+                        "Relay: último comando: $action $path"
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    findViewById<TextView>(R.id.relayStatus).text =
+                        "Relay: erro no comando: ${e.message}"
+                }
+            }
+        }.start()
+    }
 
     private val pickFolder = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -48,6 +144,12 @@ class MainActivity : AppCompatActivity() {
         anyDirectoryAccess = AnyDirectoryAccess()
 
         findViewById<TextView>(R.id.pairingCode).text = pairingStore.token()
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        connectRelay()
         findViewById<Button>(R.id.copyKeyButton).setOnClickListener {
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Muse Bridge key", pairingStore.token()))
