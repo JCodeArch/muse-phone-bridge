@@ -50,4 +50,5 @@ dependencies {
     implementation("com.google.api-client:google-api-client-android:2.2.0")
     implementation("com.google.apis:google-api-services-drive:v3-rev20240509-2.0.0")
     implementation("com.google.auth:google-auth-library-oauth2-http:1.23.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0") // WSS client for the V3 relay
 }
