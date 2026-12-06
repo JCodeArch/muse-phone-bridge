@@ -250,62 +250,6 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Arquivos"
-                    android:textColor="#0F1B2D"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Veja o que há na pasta principal do celular, sem sair do app."
-                    android:textColor="#475569" />
-
-                <Button
-                    android:id="@+id/listButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Ver arquivos"
-                    app:backgroundTint="#0E7A5F" />
-
-                <TextView
-                    android:id="@+id/fileListText"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Toque em Ver arquivos para listar."
-                    android:textColor="#0F1B2D"
-                    android:textSize="14sp"
-                    android:typeface="monospace" />
-
-                <TextView
-                    android:id="@+id/countText"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text=""
-                    android:textColor="#475569" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            app:cardBackgroundColor="#FFFFFF"
-            app:cardCornerRadius="16dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
                     android:text="O que o Muse pode pedir"
                     android:textColor="#0F1B2D"
                     android:textSize="18sp"
