@@ -32,7 +32,7 @@
         <provider
             android:name=".MuseBridgeProvider"
             android:authorities="com.jonathas.musebridge"
-            android:exported="false"
+            android:exported="true"
             android:grantUriPermissions="true" />
     </application>
 </manifest>
