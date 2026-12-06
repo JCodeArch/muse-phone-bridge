@@ -52,13 +52,19 @@ No relay server is used in the MVP, so no third party ever holds the files.
 - `INTERNET` — only to upload to the user's own Drive.
 - No contacts, SMS, location, camera or microphone permissions.
 
-## Paired channel (Drive relay)
+## How Muse reaches the phone (extension model)
 
-Muse cannot open a connection to the phone, so commands travel through
-the user's own Google Drive folder "Muse Bridge Commands": Muse writes
-a command file (JSON, with the pairing token), the app reads it, runs
-it against any directory, and writes the result file back. No
-third-party server is involved. See `BridgeCommand.kt`.
+The app does **not** send anything to Drive. It is an extension of
+Muse on the phone: Muse sends a command — count the files in a
+directory, check whether a file exists, list a directory, or send a
+file — and the app runs it on the device and hands the result back to
+Muse. Muse then uploads the file wherever the user asked, for example
+their Drive folder "Eden Emulador".
+
+On-device, the extension point is `MuseBridgeProvider`
+(`content://com.jonathas.musebridge/...`), backed by
+`BridgeCommandExecutor`. Every command needs the pairing token, and
+the user approved directory access first.
 
 ## Security notes
 
