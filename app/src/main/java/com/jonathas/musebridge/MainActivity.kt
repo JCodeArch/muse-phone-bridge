@@ -56,6 +56,17 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.pickFolderButton).setOnClickListener {
             pickFolder.launch(null)
         }
+        findViewById<Button>(R.id.countButton).setOnClickListener {
+            val executor = BridgeCommandExecutor(this)
+            val root = android.os.Environment.getExternalStorageDirectory()
+            val count = if (anyDirectoryAccess.hasAllFilesAccess()) {
+                executor.count(root.absolutePath)
+            } else 0
+            findViewById<TextView>(R.id.countText).text =
+                if (anyDirectoryAccess.hasAllFilesAccess())
+                    "Pasta principal: $count arquivo(s) e pasta(s). Acesso a todos os arquivos liberado."
+                else "Libere o acesso a todos os arquivos primeiro."
+        }
         findViewById<Button>(R.id.revokeButton).setOnClickListener {
             pairingStore.revoke()
             findViewById<TextView>(R.id.pairingCode).text = pairingStore.token()
