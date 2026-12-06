@@ -23,6 +23,7 @@ class RelayClient(
 ) {
     private val client = OkHttpClient()
     private var socket: WebSocket? = null
+    private var pingTimer: java.util.Timer? = null
 
     fun connect() {
         require(relayUrl.startsWith("wss://")) { "Relay URL must be wss:// (TLS)" }
@@ -31,6 +32,15 @@ class RelayClient(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatus("connected")
                 webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId"}""")
+                // Heartbeat every 25 s: keeps the relay room awake and
+                // re-registers this socket if the relay restarted.
+                pingTimer = java.util.Timer().apply {
+                    scheduleAtFixedRate(object : java.util.TimerTask() {
+                        override fun run() {
+                            try { webSocket.send("""{"type":"ping"}""") } catch (_: Exception) {}
+                        }
+                    }, 25_000, 25_000)
+                }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 // Parse properly: blob payloads are base64 JSON commands.
@@ -54,5 +64,9 @@ class RelayClient(
         socket?.send("""{"type":"blob","device_id":"$deviceId","data":"$base64Data"}""")
     }
 
-    fun disconnect() { socket?.close(1000, "done") }
+    fun disconnect() {
+        pingTimer?.cancel()
+        pingTimer = null
+        socket?.close(1000, "done")
+    }
 }
