@@ -19,17 +19,8 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
+            android:gravity="end"
             android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Muse Bridge"
-                android:textColor="#8A9A5B"
-                android:textSize="26sp"
-                android:textStyle="bold" />
 
             <ImageButton
                 android:id="@+id/menuButton"
@@ -230,7 +221,9 @@
                         android:id="@+id/allFilesSwitch"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:textColor="#23282A" />
+                        android:textColor="#23282A"
+                        android:thumbTint="#556B2F"
+                        android:trackTint="#C9C2AF" />
                 </LinearLayout>
 
                 <TextView
@@ -252,31 +245,6 @@
                     <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical">
-
-                        <ImageButton
-                            android:id="@+id/allFilesButton"
-                            android:layout_width="64dp"
-                            android:layout_height="64dp"
-                            android:background="@drawable/circle_button"
-                            android:contentDescription="Liberar acesso a todos os arquivos"
-                            android:scaleType="centerInside"
-                            android:src="@drawable/ic_folder" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="Todos os arquivos"
-                            android:textColor="#23282A"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="32dp"
                         android:gravity="center_horizontal"
                         android:orientation="vertical">
 
