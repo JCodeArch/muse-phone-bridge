@@ -52,6 +52,9 @@ Muse faz o resto.
 
 - **Status da conexão com o Muse** visível na tela (conectado, conectando ou desconectado),
   com o último comando recebido, a barra de progresso da ação em andamento e botão para reconectar.
+- **Validade da chave:** na aba Chave você escolhe por quanto tempo o Muse pode acessar
+  (1 hora, 6 horas, 1 dia, 7 dias, 30 dias ou sem expiração) e acompanha a contagem
+  regressiva. Quando expira, o acesso é cortado sozinho.
 - **Notificação** toda vez que o Muse se conecta ao relay.
 - **Funcionamento em segundo plano**, com serviço em primeiro plano, para
   continuar respondendo mesmo com o app fechado.
