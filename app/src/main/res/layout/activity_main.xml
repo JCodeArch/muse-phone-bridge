@@ -1,11 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
 <!-- Palette: cinza escuro #23282A, cartões bege #F5F1E6 com texto
-     escuro explícito, verde oliva #556B2F como cor de ação. -->
+     escuro explícito, verde oliva #556B2F como cor de ação.
+     Layout compacto: cabe em uma tela sem rolar na maioria dos celulares;
+     o ScrollView fica só como segurança para telas pequenas.
+     Texto dos botões sempre branco (#FFFFFF) para contrastar com o oliva. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#23282A"
-    android:padding="16dp">
+    android:padding="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -17,29 +21,28 @@
             android:layout_height="wrap_content"
             android:text="Muse Bridge"
             android:textColor="#8A9A5B"
-            android:textSize="32sp"
+            android:textSize="26sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
             android:text="Seus arquivos, com o Muse. Você aprova tudo."
             android:textColor="#E9E4D8"
-            android:textSize="15sp" />
+            android:textSize="13sp" />
 
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="10dp"
             app:cardBackgroundColor="#F5F1E6"
-            app:cardCornerRadius="16dp">
+            app:cardCornerRadius="14dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:padding="12dp">
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -49,13 +52,13 @@
                     android:drawableTint="#556B2F"
                     android:text="Status do relay"
                     android:textColor="#23282A"
-                    android:textSize="18sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="4dp"
                     android:orientation="horizontal">
 
                     <TextView
@@ -63,7 +66,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="●"
-                        android:textSize="24sp" />
+                        android:textSize="20sp" />
 
                     <TextView
                         android:id="@+id/relayStatusBig"
@@ -72,7 +75,7 @@
                         android:layout_marginStart="8dp"
                         android:text="Conectando ao relay..."
                         android:textColor="#23282A"
-                        android:textSize="18sp"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -80,19 +83,20 @@
                     android:id="@+id/relayLastCommand"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
                     android:text="Nenhum comando recebido ainda."
-                    android:textColor="#6E6A5E" />
+                    android:textColor="#6E6A5E"
+                    android:textSize="13sp" />
 
                 <Button
                     android:id="@+id/reconnectButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="8dp"
                     android:drawableStart="@drawable/ic_refresh"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#F5F1E6"
+                    android:drawableTint="#FFFFFF"
                     android:text="Reconectar ao relay"
+                    android:textColor="#FFFFFF"
                     app:backgroundTint="#556B2F" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -100,15 +104,15 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
             app:cardBackgroundColor="#F5F1E6"
-            app:cardCornerRadius="16dp">
+            app:cardCornerRadius="14dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:padding="12dp">
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -118,86 +122,92 @@
                     android:drawableTint="#556B2F"
                     android:text="Conexão com o Muse"
                     android:textColor="#23282A"
-                    android:textSize="18sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/statusText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="2dp"
                     android:text="Pronto para parear."
-                    android:textColor="#6E6A5E" />
+                    android:textColor="#6E6A5E"
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/relayStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
                     android:text="Relay: conectando..."
-                    android:textColor="#6E6A5E" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Código de pareamento"
-                    android:textColor="#23282A"
-                    android:textStyle="bold" />
+                    android:textColor="#6E6A5E"
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/pairingCode"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
                     android:background="#E9E4D8"
-                    android:padding="12dp"
+                    android:padding="10dp"
                     android:text="—"
                     android:textColor="#23282A"
                     android:textIsSelectable="true"
-                    android:textSize="15sp"
+                    android:textSize="14sp"
                     android:typeface="monospace" />
 
-                <Button
-                    android:id="@+id/copyKeyButton"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:drawableStart="@drawable/ic_copy"
-                    android:drawablePadding="8dp"
-                    android:drawableTint="#F5F1E6"
-                    android:text="Copiar chave de pareamento"
-                    app:backgroundTint="#556B2F" />
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/copyKeyButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ic_copy"
+                        android:drawablePadding="6dp"
+                        android:drawableTint="#FFFFFF"
+                        android:text="Copiar chave"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        app:backgroundTint="#556B2F" />
+
+                    <Button
+                        android:id="@+id/revokeButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="Revogar"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        app:backgroundTint="#6E6A5E" />
+                </LinearLayout>
 
                 <ImageView
                     android:id="@+id/qrCodeImage"
-                    android:layout_width="200dp"
-                    android:layout_height="200dp"
+                    android:layout_width="150dp"
+                    android:layout_height="150dp"
                     android:layout_gravity="center"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="8dp"
                     android:contentDescription="QR code de pareamento" />
-
-                <Button
-                    android:id="@+id/revokeButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Revogar pareamento"
-                    app:backgroundTint="#6E6A5E" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
             app:cardBackgroundColor="#F5F1E6"
-            app:cardCornerRadius="16dp">
+            app:cardCornerRadius="14dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:padding="12dp">
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -207,83 +217,72 @@
                     android:drawableTint="#556B2F"
                     android:text="Acesso aos arquivos"
                     android:textColor="#23282A"
-                    android:textSize="18sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/allFilesStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="2dp"
                     android:text="Acesso a todos os arquivos: não liberado"
-                    android:textColor="#6E6A5E" />
+                    android:textColor="#6E6A5E"
+                    android:textSize="13sp" />
 
-                <Button
-                    android:id="@+id/allFilesButton"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:drawableStart="@drawable/ic_folder"
-                    android:drawablePadding="8dp"
-                    android:drawableTint="#F5F1E6"
-                    android:text="Liberar acesso a todos os arquivos"
-                    app:backgroundTint="#556B2F" />
+                    android:orientation="horizontal">
 
-                <Button
-                    android:id="@+id/pickFolderButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:drawableStart="@drawable/ic_folder"
-                    android:drawablePadding="8dp"
-                    android:drawableTint="#F5F1E6"
-                    android:text="Escolher uma pasta"
-                    app:backgroundTint="#556B2F" />
+                    <Button
+                        android:id="@+id/allFilesButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ic_folder"
+                        android:drawablePadding="6dp"
+                        android:drawableTint="#FFFFFF"
+                        android:text="Liberar todos"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        app:backgroundTint="#556B2F" />
+
+                    <Button
+                        android:id="@+id/pickFolderButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ic_folder"
+                        android:drawablePadding="6dp"
+                        android:drawableTint="#FFFFFF"
+                        android:text="Escolher pasta"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        app:backgroundTint="#556B2F" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/folderListText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:ellipsize="end"
-                    android:maxLines="3"
+                    android:maxLines="2"
                     android:text="Nenhuma pasta liberada ainda."
                     android:textColor="#6E6A5E"
-                    android:textSize="13sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <com.google.android.material.card.MaterialCardView
+        <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            app:cardBackgroundColor="#F5F1E6"
-            app:cardCornerRadius="16dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:drawableStart="@drawable/ic_check"
-                    android:drawablePadding="8dp"
-                    android:drawableTint="#556B2F"
-                    android:text="O que o Muse pode pedir"
-                    android:textColor="#23282A"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Listar arquivos • Verificar se um arquivo existe • Contar arquivos • Receber um arquivo para subir ao Drive. Nada sai do celular sem você aprovar o diretório."
-                    android:textColor="#6E6A5E" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:text="O Muse pode pedir: listar • verificar • contar • receber um arquivo. Nada sai do celular sem você aprovar o diretório."
+            android:textColor="#E9E4D8"
+            android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>
