@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Palette: cinza escuro #23282A, cartões bege #F5F1E6 com texto
      escuro explícito, verde oliva #556B2F como cor de ação.
-     Layout compacto: cabe em uma tela sem rolar na maioria dos celulares;
-     o ScrollView fica só como segurança para telas pequenas.
-     Texto dos botões sempre branco (#FFFFFF) para contrastar com o oliva. -->
+     Layout compacto, sem duplicidade: um só título, um só status do relay,
+     chave oculta com olho, permissão com interruptor, acesso por botões
+     circulares, e o resto no menu hambúrguer. Texto dos botões branco. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -16,20 +16,29 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Muse Bridge"
-            android:textColor="#8A9A5B"
-            android:textSize="26sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Seus arquivos, com o Muse. Você aprova tudo."
-            android:textColor="#E9E4D8"
-            android:textSize="13sp" />
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Muse Bridge"
+                android:textColor="#8A9A5B"
+                android:textSize="26sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/menuButton"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Menu"
+                android:src="@drawable/ic_menu" />
+        </LinearLayout>
 
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
@@ -120,71 +129,61 @@
                     android:drawableStart="@drawable/ic_key"
                     android:drawablePadding="8dp"
                     android:drawableTint="#556B2F"
-                    android:text="Conexão com o Muse"
+                    android:text="Chave de pareamento"
                     android:textColor="#23282A"
                     android:textSize="16sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/statusText"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Pronto para parear."
-                    android:textColor="#6E6A5E"
-                    android:textSize="13sp" />
-
-                <TextView
-                    android:id="@+id/relayStatus"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Relay: conectando..."
-                    android:textColor="#6E6A5E"
-                    android:textSize="13sp" />
-
-                <TextView
-                    android:id="@+id/pairingCode"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:background="#E9E4D8"
-                    android:padding="10dp"
-                    android:text="—"
-                    android:textColor="#23282A"
-                    android:textIsSelectable="true"
-                    android:textSize="14sp"
-                    android:typeface="monospace" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
                     android:orientation="horizontal">
 
-                    <Button
-                        android:id="@+id/copyKeyButton"
+                    <TextView
+                        android:id="@+id/pairingCode"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:drawableStart="@drawable/ic_copy"
-                        android:drawablePadding="6dp"
-                        android:drawableTint="#FFFFFF"
-                        android:text="Copiar chave"
-                        android:textColor="#FFFFFF"
-                        android:textSize="13sp"
-                        app:backgroundTint="#556B2F" />
+                        android:background="#E9E4D8"
+                        android:padding="10dp"
+                        android:text="••••••••••••"
+                        android:textColor="#23282A"
+                        android:textIsSelectable="true"
+                        android:textSize="14sp"
+                        android:typeface="monospace" />
 
-                    <Button
-                        android:id="@+id/revokeButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                    <ImageButton
+                        android:id="@+id/eyeButton"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:text="Revogar"
-                        android:textColor="#FFFFFF"
-                        android:textSize="13sp"
-                        app:backgroundTint="#6E6A5E" />
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Mostrar ou ocultar a chave"
+                        android:src="@drawable/ic_eye" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/statusText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Toque no olho para ver a chave."
+                    android:textColor="#6E6A5E"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/copyKeyButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:drawableStart="@drawable/ic_copy"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#FFFFFF"
+                    android:text="Copiar chave de pareamento"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#556B2F" />
 
                 <ImageView
                     android:id="@+id/qrCodeImage"
@@ -209,16 +208,30 @@
                 android:orientation="vertical"
                 android:padding="12dp">
 
-                <TextView
-                    android:layout_width="wrap_content"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:drawableStart="@drawable/ic_folder"
-                    android:drawablePadding="8dp"
-                    android:drawableTint="#556B2F"
-                    android:text="Acesso aos arquivos"
-                    android:textColor="#23282A"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ic_folder"
+                        android:drawablePadding="8dp"
+                        android:drawableTint="#556B2F"
+                        android:text="Permissão aos arquivos"
+                        android:textColor="#23282A"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/allFilesSwitch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#23282A" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/allFilesStatus"
@@ -232,57 +245,72 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
                     android:orientation="horizontal">
 
-                    <Button
-                        android:id="@+id/allFilesButton"
-                        android:layout_width="0dp"
+                    <LinearLayout
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:drawableStart="@drawable/ic_folder"
-                        android:drawablePadding="6dp"
-                        android:drawableTint="#FFFFFF"
-                        android:text="Liberar todos"
-                        android:textColor="#FFFFFF"
-                        android:textSize="13sp"
-                        app:backgroundTint="#556B2F" />
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
 
-                    <Button
-                        android:id="@+id/pickFolderButton"
-                        android:layout_width="0dp"
+                        <ImageButton
+                            android:id="@+id/allFilesButton"
+                            android:layout_width="64dp"
+                            android:layout_height="64dp"
+                            android:background="@drawable/circle_button"
+                            android:contentDescription="Liberar acesso a todos os arquivos"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_folder" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="Todos os arquivos"
+                            android:textColor="#23282A"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:drawableStart="@drawable/ic_folder"
-                        android:drawablePadding="6dp"
-                        android:drawableTint="#FFFFFF"
-                        android:text="Escolher pasta"
-                        android:textColor="#FFFFFF"
-                        android:textSize="13sp"
-                        app:backgroundTint="#556B2F" />
+                        android:layout_marginStart="32dp"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
+
+                        <ImageButton
+                            android:id="@+id/pickFolderButton"
+                            android:layout_width="64dp"
+                            android:layout_height="64dp"
+                            android:background="@drawable/circle_button"
+                            android:contentDescription="Escolher uma pasta"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_folder" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="Escolher pasta"
+                            android:textColor="#23282A"
+                            android:textSize="12sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <TextView
                     android:id="@+id/folderListText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginTop="8dp"
                     android:ellipsize="end"
+                    android:gravity="center"
                     android:maxLines="2"
                     android:text="Nenhuma pasta liberada ainda."
                     android:textColor="#6E6A5E"
                     android:textSize="12sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:gravity="center"
-            android:text="O Muse pode pedir: listar • verificar • contar • receber um arquivo. Nada sai do celular sem você aprovar o diretório."
-            android:textColor="#E9E4D8"
-            android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>
