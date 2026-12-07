@@ -129,19 +129,43 @@ class RelayService : Service() {
                 when {
                     status == "connected" -> {
                         reconnectAttempt = 0
-                        setStatus("connected", "Conectado ao Muse")
-                        notifyConnection("O Muse conectou ao app.")
+                        serverConnected = true
+                        updateConnectionStatus()
                     }
                     status.startsWith("disconnected") || status == "closed" -> {
-                        setStatus("disconnected", "Desconectado do Muse: $status")
+                        serverConnected = false
+                        museOnline = false
+                        updateConnectionStatus()
                         scheduleReconnect()
                     }
                     else -> setStatus("connecting", "Conexão: $status")
                 }
+            },
+            onPeer = { online ->
+                museOnline = online
+                if (online) {
+                    // O countdown da chave começa na primeira conexão do Muse.
+                    PairingStore(this).startCountdownIfNeeded()
+                    notifyConnection("O Muse conectou ao app.")
+                }
+                updateConnectionStatus()
             }
         )
         relayClient = client
         client.connect()
+    }
+
+    private var serverConnected = false
+    private var museOnline = false
+
+    /** O status só diz "Conectado ao Muse" quando o Muse está mesmo
+     *  na sala; conectado só ao servidor, mostra "Aguardando o Muse...". */
+    private fun updateConnectionStatus() {
+        when {
+            !serverConnected -> setStatus("disconnected", "Desconectado do Muse")
+            museOnline -> setStatus("connected", "Conectado ao Muse")
+            else -> setStatus("waiting", "Aguardando o Muse...")
+        }
     }
 
     private fun scheduleReconnect() {

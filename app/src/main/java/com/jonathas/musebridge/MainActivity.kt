@@ -62,10 +62,11 @@ class MainActivity : AppCompatActivity() {
         )
         big.text = when (status) {
             "connected" -> "Conectado ao Muse"
+            "waiting" -> "Aguardando o Muse..."
             "connecting" -> "Conectando ao Muse..."
             else -> "Desconectado do Muse"
         }
-        if (status == "connected" || status == "connecting") startDotPulse(dot)
+        if (status == "connected" || status == "waiting" || status == "connecting") startDotPulse(dot)
         else stopDotPulse(dot)
         findViewById<TextView>(R.id.relayLastCommand).text =
             if (lastCommand != null) "Último comando: $lastCommand"
@@ -98,11 +99,16 @@ class MainActivity : AppCompatActivity() {
             text.text = "Chave expirada. Revogue o pareamento no menu para gerar uma nova."
             return
         }
-        val remaining = pairingStore.remainingMs()
-        if (remaining <= 0L) {
+        val duration = pairingStore.expiryDurationMs()
+        if (duration <= 0L) {
             text.text = "Sem expiração."
             return
         }
+        if (!pairingStore.countdownStarted()) {
+            text.text = "Validade de ${expiryLabel(duration)} — o countdown começa quando o Muse conectar."
+            return
+        }
+        val remaining = pairingStore.remainingMs()
         val totalSeconds = remaining / 1000
         val days = totalSeconds / 86_400
         val hours = (totalSeconds % 86_400) / 3_600
@@ -115,28 +121,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private var expirySpinnerReady = false
+    private fun expiryLabel(durationMs: Long): String = when (durationMs) {
+        3_600_000L -> "1 hora"
+        21_600_000L -> "6 horas"
+        86_400_000L -> "1 dia"
+        604_800_000L -> "7 dias"
+        2_592_000_000L -> "30 dias"
+        else -> "sem expiração"
+    }
 
     private fun setupKeyExpirySpinner() {
         val spinner = findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
-        // Posição inicial conforme a validade salva.
-        val expiresAt = pairingStore.expiresAt()
-        val initialPosition = if (expiresAt == 0L) 0 else {
-            val remaining = pairingStore.remainingMs()
-            expiryDurationsMs.indexOfFirst { it >= remaining }.takeIf { it >= 0 } ?: 0
-        }
-        expirySpinnerReady = false
+        // Posição inicial conforme a duração salva (o countdown em si
+        // só começa na primeira conexão do Muse).
+        val initialPosition = expiryDurationsMs.indexOf(pairingStore.expiryDurationMs())
+            .takeIf { it >= 0 } ?: 0
+        // A seleção é feita antes de registrar o listener, para a
+        // primeira escolha do usuário não ser ignorada.
         spinner.setSelection(initialPosition, false)
         spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(
                 parent: android.widget.AdapterView<*>, view: android.view.View?,
                 position: Int, id: Long
             ) {
-                // A primeira chamada vem da seleção inicial; não redefine a validade.
-                if (!expirySpinnerReady) {
-                    expirySpinnerReady = true
-                    return
-                }
                 pairingStore.setExpiry(expiryDurationsMs[position])
                 refreshKeyExpiry()
             }
@@ -233,11 +240,33 @@ class MainActivity : AppCompatActivity() {
             val account = task.getResult(com.google.android.gms.common.api.ApiException::class.java)
             DriveAccount.rememberEmail(this, account?.email)
             refreshDriveSection()
-            findViewById<TextView>(R.id.statusText).text =
-                "Google Drive conectado: ${account?.email ?: ""}"
+            android.widget.Toast.makeText(
+                this, "Google Drive conectado.", android.widget.Toast.LENGTH_SHORT
+            ).show()
         } catch (e: Exception) {
-            findViewById<TextView>(R.id.statusText).text =
-                "Não foi possível conectar ao Google Drive."
+            // Mostra o erro na própria aba do Drive (antes ele ia para a
+            // aba da chave, invisível) e com o código, para diagnosticar.
+            val code = (e as? com.google.android.gms.common.api.ApiException)?.statusCode
+            val detail = if (code != null) " (erro $code)" else ""
+            findViewById<TextView>(R.id.driveStatusText).text =
+                "Não foi possível conectar ao Google Drive$detail. " +
+                "Toque no botão para tentar de novo."
+            findViewById<Button>(R.id.driveConnectButton).apply {
+                text = "Conectar ao Google Drive"
+                isEnabled = true
+            }
+            android.widget.Toast.makeText(
+                this, "Falha ao conectar ao Google Drive$detail.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun setDriveBusy(busy: Boolean) {
+        findViewById<Button>(R.id.driveConnectButton).isEnabled = !busy
+        if (busy) {
+            findViewById<TextView>(R.id.driveStatusText).text =
+                "Conectando ao Google Drive..."
         }
     }
 
@@ -247,8 +276,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.driveStatusText).text =
             if (connected) "Conectado como $email.\n\nO Muse pode pedir ao app para enviar arquivos direto para o Drive."
             else "Não conectado. Conecte sua conta Google para o app enviar arquivos direto ao Drive."
-        findViewById<Button>(R.id.driveConnectButton).text =
-            if (connected) "Desconectar do Google Drive" else "Conectar ao Google Drive"
+        findViewById<Button>(R.id.driveConnectButton).apply {
+            text = if (connected) "Desconectar do Google Drive" else "Conectar ao Google Drive"
+            isEnabled = true
+        }
     }
 
     private fun showSection(index: Int) {
@@ -276,7 +307,7 @@ class MainActivity : AppCompatActivity() {
         tabs.forEachIndexed { i, (iconId, labelId) ->
             val selected = i == index
             val color = android.graphics.Color.parseColor(
-                if (selected) "#8A9A5B" else "#8A8A7A"
+                if (selected) "#7E57C2" else "#9A94A8"
             )
             findViewById<android.widget.ImageView>(iconId).setColorFilter(color)
             findViewById<TextView>(labelId).setTextColor(color)
@@ -302,10 +333,8 @@ class MainActivity : AppCompatActivity() {
                     pairingStore.revoke()
                     keyVisible = false
                     showKey(masked = true)
-                    expirySpinnerReady = false
                     findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
                         .setSelection(0, false)
-                    expirySpinnerReady = true
                     refreshKeyExpiry()
                     findViewById<TextView>(R.id.statusText).text =
                         "Pareamento revogado. Um novo código foi gerado."
@@ -352,6 +381,7 @@ class MainActivity : AppCompatActivity() {
                 DriveAccount.signOut(this)
                 refreshDriveSection()
             } else {
+                setDriveBusy(true)
                 driveSignIn.launch(DriveAccount.signInIntent(this))
             }
         }

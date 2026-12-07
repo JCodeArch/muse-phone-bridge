@@ -32,13 +32,34 @@ class PairingStore(context: Context) {
     fun isValid(candidate: String): Boolean =
         candidate.isNotBlank() && candidate == prefs.getString("pairing_token", null)
 
-    /** Validade da chave: 0 = sem expiração. */
+    /** Validade da chave.
+     *
+     * A duração escolhida (0 = sem expiração) fica guardada, mas o
+     * countdown só começa na primeira conexão do Muse: até lá, a chave
+     * está válida e esperando. Quando o tempo acaba, o acesso é cortado.
+     */
     fun setExpiry(durationMs: Long) {
-        val expiresAt = if (durationMs <= 0) 0L else System.currentTimeMillis() + durationMs
-        prefs.edit().putLong("expires_at", expiresAt).apply()
+        prefs.edit().putLong("expiry_duration_ms", durationMs).apply()
+        if (durationMs <= 0) {
+            prefs.edit().putLong("expires_at", 0L).apply()
+        } else if (expiresAt() != 0L) {
+            // Já estava contando: recomeça a contagem a partir de agora.
+            prefs.edit().putLong("expires_at", System.currentTimeMillis() + durationMs).apply()
+        }
     }
 
+    fun expiryDurationMs(): Long = prefs.getLong("expiry_duration_ms", 0L)
+
     fun expiresAt(): Long = prefs.getLong("expires_at", 0L)
+
+    fun countdownStarted(): Boolean = expiresAt() != 0L
+
+    /** Começa o countdown na primeira conexão do Muse. */
+    fun startCountdownIfNeeded(): Boolean {
+        if (expiryDurationMs() <= 0 || expiresAt() != 0L) return false
+        prefs.edit().putLong("expires_at", System.currentTimeMillis() + expiryDurationMs()).apply()
+        return true
+    }
 
     fun isExpired(): Boolean {
         val expiresAt = expiresAt()
@@ -53,6 +74,6 @@ class PairingStore(context: Context) {
     }
 
     fun revoke() {
-        prefs.edit().remove("pairing_token").remove("expires_at").apply()
+        prefs.edit().remove("pairing_token").remove("expires_at").remove("expiry_duration_ms").apply()
     }
 }

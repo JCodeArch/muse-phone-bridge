@@ -19,7 +19,8 @@ class RelayClient(
     private val relayUrl: String,
     private val deviceId: String,
     private val onBlob: (String) -> Unit,
-    private val onStatus: (String) -> Unit
+    private val onStatus: (String) -> Unit,
+    private val onPeer: (Boolean) -> Unit = {}
 ) {
     private val client = OkHttpClient()
     private var socket: WebSocket? = null
@@ -46,8 +47,12 @@ class RelayClient(
                 // Parse properly: blob payloads are base64 JSON commands.
                 try {
                     val json = org.json.JSONObject(text)
-                    if (json.optString("type") == "blob") {
-                        onBlob(json.getString("data"))
+                    when (json.optString("type")) {
+                        "blob" -> onBlob(json.getString("data"))
+                        // O relay avisa quando o Muse entra ou sai da sala:
+                        // é isso que diz se o Muse está mesmo conectado.
+                        "peer-online" -> onPeer(true)
+                        "peer-offline" -> onPeer(false)
                     }
                 } catch (_: Exception) { /* ignore malformed frames */ }
             }
