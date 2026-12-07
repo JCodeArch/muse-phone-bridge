@@ -50,8 +50,8 @@ Muse faz o resto.
 
 ## O que o app mostra
 
-- **Status do relay** visível na tela (conectado, conectando ou desconectado),
-  com o último comando recebido e botão para reconectar.
+- **Status da conexão com o Muse** visível na tela (conectado, conectando ou desconectado),
+  com o último comando recebido, a barra de progresso da ação em andamento e botão para reconectar.
 - **Notificação** toda vez que o Muse se conecta ao relay.
 - **Funcionamento em segundo plano**, com serviço em primeiro plano, para
   continuar respondendo mesmo com o app fechado.
