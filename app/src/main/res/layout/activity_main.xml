@@ -53,7 +53,7 @@
                     android:drawableStart="@drawable/ic_link"
                     android:drawablePadding="8dp"
                     android:drawableTint="#556B2F"
-                    android:text="Status do relay"
+                    android:text="Conexão com o Muse"
                     android:textColor="#23282A"
                     android:textSize="16sp"
                     android:textStyle="bold" />
@@ -76,7 +76,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:text="Conectando ao relay..."
+                        android:text="Conectando ao Muse..."
                         android:textColor="#23282A"
                         android:textSize="16sp"
                         android:textStyle="bold" />
@@ -90,6 +90,27 @@
                     android:textColor="#6E6A5E"
                     android:textSize="13sp" />
 
+                <TextView
+                    android:id="@+id/actionProgressLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="#23282A"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
+                <ProgressBar
+                    android:id="@+id/actionProgressBar"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressTint="#556B2F"
+                    android:progressBackgroundTint="#E9E4D8"
+                    android:visibility="gone" />
+
                 <Button
                     android:id="@+id/reconnectButton"
                     android:layout_width="match_parent"
@@ -98,7 +119,7 @@
                     android:drawableStart="@drawable/ic_refresh"
                     android:drawablePadding="8dp"
                     android:drawableTint="#FFFFFF"
-                    android:text="Reconectar ao relay"
+                    android:text="Reconectar"
                     android:textColor="#FFFFFF"
                     app:backgroundTint="#556B2F" />
             </LinearLayout>
