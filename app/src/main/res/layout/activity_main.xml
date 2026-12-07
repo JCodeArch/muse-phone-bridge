@@ -1,12 +1,10 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Palette: fundo azul-marinho #0F1B2D, cartões brancos com texto
-     escuro explícito (o tema DayNight deixava o texto claro sobre o
-     cartão branco e ilegível), verde #0E7A5F como cor de ação. -->
+<!-- Palette: cinza escuro #23282A, cartões bege #F5F1E6 com texto
+     escuro explícito, verde oliva #556B2F como cor de ação. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0F1B2D"
+    android:background="#23282A"
     android:padding="16dp">
 
     <LinearLayout
@@ -18,7 +16,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Muse Bridge"
-            android:textColor="#34D399"
+            android:textColor="#8A9A5B"
             android:textSize="32sp"
             android:textStyle="bold" />
 
@@ -27,14 +25,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:text="Seus arquivos, com o Muse. Você aprova tudo."
-            android:textColor="#E2E8F0"
+            android:textColor="#E9E4D8"
             android:textSize="15sp" />
 
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            app:cardBackgroundColor="#FFFFFF"
+            app:cardBackgroundColor="#F5F1E6"
             app:cardCornerRadius="16dp">
 
             <LinearLayout
@@ -48,9 +46,9 @@
                     android:layout_height="wrap_content"
                     android:drawableStart="@drawable/ic_link"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#0E7A5F"
+                    android:drawableTint="#556B2F"
                     android:text="Status do relay"
-                    android:textColor="#0F1B2D"
+                    android:textColor="#23282A"
                     android:textSize="18sp"
                     android:textStyle="bold" />
 
@@ -73,7 +71,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:text="Conectando ao relay..."
-                        android:textColor="#0F1B2D"
+                        android:textColor="#23282A"
                         android:textSize="18sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -84,7 +82,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Nenhum comando recebido ainda."
-                    android:textColor="#475569" />
+                    android:textColor="#6E6A5E" />
 
                 <Button
                     android:id="@+id/reconnectButton"
@@ -93,9 +91,9 @@
                     android:layout_marginTop="12dp"
                     android:drawableStart="@drawable/ic_refresh"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#FFFFFF"
+                    android:drawableTint="#F5F1E6"
                     android:text="Reconectar ao relay"
-                    app:backgroundTint="#0E7A5F" />
+                    app:backgroundTint="#556B2F" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -103,7 +101,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            app:cardBackgroundColor="#FFFFFF"
+            app:cardBackgroundColor="#F5F1E6"
             app:cardCornerRadius="16dp">
 
             <LinearLayout
@@ -117,9 +115,9 @@
                     android:layout_height="wrap_content"
                     android:drawableStart="@drawable/ic_key"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#0E7A5F"
+                    android:drawableTint="#556B2F"
                     android:text="Conexão com o Muse"
-                    android:textColor="#0F1B2D"
+                    android:textColor="#23282A"
                     android:textSize="18sp"
                     android:textStyle="bold" />
 
@@ -129,7 +127,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Pronto para parear."
-                    android:textColor="#475569" />
+                    android:textColor="#6E6A5E" />
 
                 <TextView
                     android:id="@+id/relayStatus"
@@ -137,24 +135,24 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Relay: conectando..."
-                    android:textColor="#475569" />
+                    android:textColor="#6E6A5E" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:text="Código de pareamento"
-                    android:textColor="#0F1B2D"
+                    android:textColor="#23282A"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/pairingCode"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="#F1F5F9"
+                    android:background="#E9E4D8"
                     android:padding="12dp"
                     android:text="—"
-                    android:textColor="#0F1B2D"
+                    android:textColor="#23282A"
                     android:textIsSelectable="true"
                     android:textSize="15sp"
                     android:typeface="monospace" />
@@ -166,9 +164,9 @@
                     android:layout_marginTop="8dp"
                     android:drawableStart="@drawable/ic_copy"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#FFFFFF"
+                    android:drawableTint="#F5F1E6"
                     android:text="Copiar chave de pareamento"
-                    app:backgroundTint="#0E7A5F" />
+                    app:backgroundTint="#556B2F" />
 
                 <ImageView
                     android:id="@+id/qrCodeImage"
@@ -184,7 +182,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:text="Revogar pareamento"
-                    app:backgroundTint="#64748B" />
+                    app:backgroundTint="#6E6A5E" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -192,7 +190,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            app:cardBackgroundColor="#FFFFFF"
+            app:cardBackgroundColor="#F5F1E6"
             app:cardCornerRadius="16dp">
 
             <LinearLayout
@@ -206,9 +204,9 @@
                     android:layout_height="wrap_content"
                     android:drawableStart="@drawable/ic_folder"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#0E7A5F"
+                    android:drawableTint="#556B2F"
                     android:text="Acesso aos arquivos"
-                    android:textColor="#0F1B2D"
+                    android:textColor="#23282A"
                     android:textSize="18sp"
                     android:textStyle="bold" />
 
@@ -218,7 +216,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Acesso a todos os arquivos: não liberado"
-                    android:textColor="#475569" />
+                    android:textColor="#6E6A5E" />
 
                 <Button
                     android:id="@+id/allFilesButton"
@@ -227,9 +225,9 @@
                     android:layout_marginTop="8dp"
                     android:drawableStart="@drawable/ic_folder"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#FFFFFF"
+                    android:drawableTint="#F5F1E6"
                     android:text="Liberar acesso a todos os arquivos"
-                    app:backgroundTint="#0E7A5F" />
+                    app:backgroundTint="#556B2F" />
 
                 <Button
                     android:id="@+id/pickFolderButton"
@@ -238,9 +236,9 @@
                     android:layout_marginTop="8dp"
                     android:drawableStart="@drawable/ic_folder"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#FFFFFF"
+                    android:drawableTint="#F5F1E6"
                     android:text="Escolher uma pasta"
-                    app:backgroundTint="#0E7A5F" />
+                    app:backgroundTint="#556B2F" />
 
                 <TextView
                     android:id="@+id/folderListText"
@@ -250,7 +248,7 @@
                     android:ellipsize="end"
                     android:maxLines="3"
                     android:text="Nenhuma pasta liberada ainda."
-                    android:textColor="#475569"
+                    android:textColor="#6E6A5E"
                     android:textSize="13sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -259,7 +257,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            app:cardBackgroundColor="#FFFFFF"
+            app:cardBackgroundColor="#F5F1E6"
             app:cardCornerRadius="16dp">
 
             <LinearLayout
@@ -273,9 +271,9 @@
                     android:layout_height="wrap_content"
                     android:drawableStart="@drawable/ic_check"
                     android:drawablePadding="8dp"
-                    android:drawableTint="#0E7A5F"
+                    android:drawableTint="#556B2F"
                     android:text="O que o Muse pode pedir"
-                    android:textColor="#0F1B2D"
+                    android:textColor="#23282A"
                     android:textSize="18sp"
                     android:textStyle="bold" />
 
@@ -284,7 +282,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Listar arquivos • Verificar se um arquivo existe • Contar arquivos • Receber um arquivo para subir ao Drive. Nada sai do celular sem você aprovar o diretório."
-                    android:textColor="#475569" />
+                    android:textColor="#6E6A5E" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
