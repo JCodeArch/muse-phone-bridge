@@ -50,23 +50,30 @@ Muse faz o resto.
 
 ## O que o app mostra
 
-- **Status da conexão com o Muse** visível na tela (conectado, conectando ou desconectado),
-  com o último comando recebido, a barra de progresso da ação em andamento e botão para reconectar.
+- **Status da conexão com o Muse** visível na tela: só mostra "Conectado ao Muse"
+  quando o Muse está mesmo conectado; conectado só ao servidor, mostra
+  "Aguardando o Muse...". Inclui o último comando recebido, a barra de
+  progresso da ação em andamento e botão para reconectar.
 - **Validade da chave:** na aba Chave você escolhe por quanto tempo o Muse pode acessar
   (1 hora, 6 horas, 1 dia, 7 dias, 30 dias ou sem expiração) e acompanha a contagem
-  regressiva. Quando expira, o acesso é cortado sozinho.
+  regressiva. O countdown começa na primeira conexão do Muse e, quando expira,
+  o acesso é cortado sozinho.
+- **Conexão ao Google Drive** na aba Drive, com retorno claro: "Conectando...",
+  "Conectado como ..." ou a falha com o código do erro.
 - **Notificação** toda vez que o Muse se conecta ao relay.
 - **Funcionamento em segundo plano**, com serviço em primeiro plano, para
   continuar respondendo mesmo com o app fechado.
 - **Código de pareamento** completo na tela, com botão para copiar a chave e
   QR code para parear.
-- Paleta cinza escuro com bege e verde oliva.
+- Paleta roxo claro: fundo lavanda, cartões brancos e roxo como cor de ação.
+- O APK release é assinado sempre com a mesma chave (segredo `KEYSTORE_BASE64`
+  no GitHub), então cada versão nova instala por cima da anterior.
 
 ## Instalar (APK)
 
-Cada push para a `main` gera um APK de depuração no GitHub Actions
+Cada push para a `main` gera um APK release no GitHub Actions
 (`.github/workflows/build-apk.yml`). Baixe-o na execução mais recente, em
-Artifacts: `muse-bridge-debug-apk`. Instale o APK no seu próprio celular e
+Artifacts: `Muse Bridge`. Instale o APK no seu próprio celular e
 siga o `docs/SETUP.md` para parear e liberar o acesso.
 
 > **Atenção:** ao instalar uma versão nova por cima da anterior, a liberação de
