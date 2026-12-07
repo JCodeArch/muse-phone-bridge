@@ -26,6 +26,14 @@ export class RelayRoom {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  // Avisa um papel quando o outro entra ou sai: é assim que o celular
+  // sabe se o Muse está mesmo conectado (e não só o servidor).
+  sendTo(role, obj) {
+    const ws = this.sockets.get(role);
+    if (!ws) return;
+    try { ws.send(JSON.stringify(obj)); } catch { /* socket fechado */ }
+  }
+
   async webSocketMessage(ws, raw) {
     let msg;
     try { msg = JSON.parse(raw); } catch { ws.close(1008, "bad json"); return; }
@@ -34,6 +42,10 @@ export class RelayRoom {
       ws.serializeAttachment({ role: msg.role });
       this.sockets.set(msg.role, ws);
       ws.send(JSON.stringify({ type: "hello-ok" }));
+      if (msg.role === "muse") this.sendTo("phone", { type: "peer-online" });
+      if (msg.role === "phone" && this.sockets.has("muse")) {
+        ws.send(JSON.stringify({ type: "peer-online" }));
+      }
       return;
     }
     if (msg.type === "ping") {
@@ -55,7 +67,10 @@ export class RelayRoom {
 
   async webSocketClose(ws) {
     const role = ws.deserializeAttachment()?.role;
-    if (role && this.sockets.get(role) === ws) this.sockets.delete(role);
+    if (role && this.sockets.get(role) === ws) {
+      this.sockets.delete(role);
+      if (role === "muse") this.sendTo("phone", { type: "peer-offline" });
+    }
   }
 }
 
