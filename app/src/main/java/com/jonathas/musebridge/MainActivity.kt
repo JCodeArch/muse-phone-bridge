@@ -84,6 +84,65 @@ class MainActivity : AppCompatActivity() {
             progressLabel.visibility = android.view.View.GONE
             progressBar.visibility = android.view.View.GONE
         }
+        refreshKeyExpiry()
+    }
+
+    // Durações da validade da chave, na mesma ordem das opções do Spinner.
+    private val expiryDurationsMs = listOf(
+        0L, 3_600_000L, 21_600_000L, 86_400_000L, 604_800_000L, 2_592_000_000L
+    )
+
+    private fun refreshKeyExpiry() {
+        val text = findViewById<TextView>(R.id.keyExpiryText) ?: return
+        if (pairingStore.isExpired()) {
+            text.text = "Chave expirada. Revogue o pareamento no menu para gerar uma nova."
+            return
+        }
+        val remaining = pairingStore.remainingMs()
+        if (remaining <= 0L) {
+            text.text = "Sem expiração."
+            return
+        }
+        val totalSeconds = remaining / 1000
+        val days = totalSeconds / 86_400
+        val hours = (totalSeconds % 86_400) / 3_600
+        val minutes = (totalSeconds % 3_600) / 60
+        val seconds = totalSeconds % 60
+        text.text = when {
+            days > 0 -> "Expira em ${days}d ${hours}h ${minutes}min"
+            hours > 0 -> "Expira em ${hours}h ${minutes}min ${seconds}s"
+            else -> "Expira em ${minutes}min ${seconds}s"
+        }
+    }
+
+    private var expirySpinnerReady = false
+
+    private fun setupKeyExpirySpinner() {
+        val spinner = findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
+        // Posição inicial conforme a validade salva.
+        val expiresAt = pairingStore.expiresAt()
+        val initialPosition = if (expiresAt == 0L) 0 else {
+            val remaining = pairingStore.remainingMs()
+            expiryDurationsMs.indexOfFirst { it >= remaining }.takeIf { it >= 0 } ?: 0
+        }
+        expirySpinnerReady = false
+        spinner.setSelection(initialPosition, false)
+        spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>, view: android.view.View?,
+                position: Int, id: Long
+            ) {
+                // A primeira chamada vem da seleção inicial; não redefine a validade.
+                if (!expirySpinnerReady) {
+                    expirySpinnerReady = true
+                    return
+                }
+                pairingStore.setExpiry(expiryDurationsMs[position])
+                refreshKeyExpiry()
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>) {}
+        }
     }
 
     private var dotPulse: android.animation.ObjectAnimator? = null
@@ -154,6 +213,10 @@ class MainActivity : AppCompatActivity() {
                 "• Enviar um arquivo ao Drive — o Muse indica o arquivo de " +
                 "origem e a pasta de destino, e o app faz o upload direto " +
                 "para o Drive (precisa conectar o Google Drive no menu)\n\n" +
+                "A chave de pareamento pode ter validade: na aba Chave você " +
+                "escolhe por quanto tempo o Muse pode acessar (1 hora, 1 dia, " +
+                "7 dias, 30 dias ou sem expiração), e vê a contagem regressiva. " +
+                "Quando expira, o acesso é cortado.\n\n" +
                 "O app não lê contatos, mensagens, localização ou câmera, " +
                 "e você pode revogar o pareamento a qualquer momento no menu."
             )
@@ -239,6 +302,11 @@ class MainActivity : AppCompatActivity() {
                     pairingStore.revoke()
                     keyVisible = false
                     showKey(masked = true)
+                    expirySpinnerReady = false
+                    findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
+                        .setSelection(0, false)
+                    expirySpinnerReady = true
+                    refreshKeyExpiry()
                     findViewById<TextView>(R.id.statusText).text =
                         "Pareamento revogado. Um novo código foi gerado."
                     stopService(Intent(this, RelayService::class.java))
@@ -289,6 +357,8 @@ class MainActivity : AppCompatActivity() {
         }
         showSection(0)
         refreshDriveSection()
+        setupKeyExpirySpinner()
+        refreshKeyExpiry()
         findViewById<Button>(R.id.reconnectButton).setOnClickListener {
             stopService(Intent(this, RelayService::class.java))
             startForegroundService(Intent(this, RelayService::class.java))

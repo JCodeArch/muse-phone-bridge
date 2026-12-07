@@ -34,6 +34,23 @@ class RelayService : Service() {
     // Indices acked by Muse during the current file transfer.
     private var ackedIndices: MutableSet<Int> = mutableSetOf()
 
+    // Verifica a validade da chave a cada minuto: quando expira, o
+    // acesso é cortado mesmo com o app conectado.
+    private val expiryHandler = Handler(Looper.getMainLooper())
+    private val expiryChecker = object : Runnable {
+        override fun run() {
+            if (PairingStore(this@RelayService).isExpired()) {
+                relayClient?.disconnect()
+                setStatus(
+                    "disconnected",
+                    "Chave expirada. Revogue o pareamento para gerar uma nova."
+                )
+            } else {
+                expiryHandler.postDelayed(this, 60_000)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -55,6 +72,7 @@ class RelayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         connect()
+        expiryHandler.postDelayed(expiryChecker, 60_000)
         return START_STICKY
     }
 
@@ -93,6 +111,13 @@ class RelayService : Service() {
     }
 
     private fun connect() {
+        if (PairingStore(this).isExpired()) {
+            setStatus(
+                "disconnected",
+                "Chave expirada. Revogue o pareamento para gerar uma nova."
+            )
+            return
+        }
         val token = PairingStore(this).token()
         val url = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id=$token"
         setStatus("connecting", "Conectando ao Muse...")
@@ -297,6 +322,14 @@ class RelayService : Service() {
 
     private fun handleCommand(base64Data: String) {
         Thread {
+            if (PairingStore(this).isExpired()) {
+                relayClient?.disconnect()
+                setStatus(
+                    "disconnected",
+                    "Chave expirada. Revogue o pareamento para gerar uma nova."
+                )
+                return@Thread
+            }
             try {
                 val json = String(
                     android.util.Base64.decode(base64Data, android.util.Base64.URL_SAFE),
