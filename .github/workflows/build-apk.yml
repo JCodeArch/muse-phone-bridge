@@ -24,7 +24,9 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+          # Na pasta app/: o Gradle resolve o caminho do keystore
+          # relativo a app/ (storeFile = file(KEYSTORE_FILE)).
+          echo "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
       - name: Build release APK
         uses: gradle/gradle-build-action@v3
         with:
