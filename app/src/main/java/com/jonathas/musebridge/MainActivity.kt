@@ -205,9 +205,6 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Switch>(R.id.allFilesSwitch)
             .setOnCheckedChangeListener(allFilesSwitchListener)
-        findViewById<ImageButton>(R.id.allFilesButton).setOnClickListener {
-            openAllFilesSettings()
-        }
         findViewById<ImageButton>(R.id.pickFolderButton).setOnClickListener {
             pickFolder.launch(null)
         }
