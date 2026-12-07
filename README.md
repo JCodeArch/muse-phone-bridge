@@ -1,73 +1,113 @@
 # Muse Phone Bridge
 
-Companion app for the user's own Android phone, built so Muse — the user's
-personal assistant — can read files the user explicitly shares, such as the
-games and settings installed in the Eden emulator.
+Aplicativo companheiro para o **seu próprio celular Android**, criado para que
+o Muse — seu assistente pessoal — possa ler arquivos que você autoriza
+explicitamente, como os jogos e as configurações do emulador Eden.
 
-## What it is
+## O que é
 
-- An Android app the user installs on **their own phone only**.
-- The user pairs the app once with a pairing code shown on the phone.
-- The user picks exactly which folders the app may share (Storage Access
-  Framework, SAF). Nothing else on the phone is readable.
-- The app only talks to the user's own Muse session, authenticated with the
-  pairing token. There is no access for any other phone, account or person.
-- The user can revoke pairing at any time from the app, which stops all access.
+- Um app Android que você instala **somente no seu próprio celular**.
+- Você pareia o app uma vez, com um código de pareamento exibido na tela do celular.
+- Você escolhe quais pastas o app pode compartilhar — ou libera o acesso a
+  todos os arquivos nas configurações do Android. Nada além disso é legível.
+- O app só fala com a sua própria sessão do Muse, autenticada com o token de
+  pareamento. Nenhum outro celular, conta ou pessoa tem acesso.
+- Você pode revogar o pareamento a qualquer momento dentro do app, e o acesso
+  para na hora. Revogar gera um código novo e invalida o antigo.
 
-## What it is not
+## O que não é
 
-- Not a remote-control tool, not a way to access someone else's phone.
-- No background file scanning, no contacts, messages, location or camera
-  access. Files only, only from folders the user picked.
+- Não é uma ferramenta de controle remoto, nem um meio de acessar o celular de
+  outra pessoa.
+- Não faz varredura de arquivos em segundo plano e não acessa contatos,
+  mensagens, localização ou câmera. Só arquivos, só das pastas que você liberou.
 
-## How it works (MVP)
+## Como funciona
 
-1. Pairing: the app generates a one-time pairing code. The user gives that
-   code to Muse once. Muse stores only a token, never the phone's credentials.
-2. Folder grant: the user picks a folder (for example the Eden games folder)
-   with the Android folder picker. Android keeps the grant; the app stores
-   the folder URI, not a copy of the files.
-3. Listing: Muse asks the app, through the paired channel, to list the files
-   in a granted folder (name, size, date). No file content leaves the phone
-   unless the user asks for that specific file.
-4. Upload: when the user asks Muse to back up a file, Muse asks the
-   app for that one file (command `send`), and Muse uploads it to the
-   destination the user chose (for example their Google Drive folder
-   "Eden Emulador"). The app sends nothing to Drive itself.
+1. **Pareamento:** o app gera um código de pareamento (token de 256 bits,
+   guardado com criptografia no aparelho). Você entrega esse código ao Muse
+   uma vez — por texto, QR code ou link `musebridge://pair?token=...`.
+2. **Permissão:** você libera o acesso a todos os arquivos no botão
+   “Liberar acesso a todos os arquivos” e pode escolher pastas específicas no
+   seletor de pastas do Android.
+3. **Canal seguro (V3):** o app abre uma conexão de saída via WebSocket seguro
+   (`wss://`, TLS) com o relay no Cloudflare Workers
+   (`muse-bridge-relay.jonathas-js.workers.dev`). O relay só repassa mensagens
+   entre o Muse e o seu celular — ele não lê o conteúdo — e cada aparelho tem
+   seu próprio canal, identificado pelo token de pareamento.
+4. **Comandos:** o Muse pede ao app para contar arquivos, listar um diretório,
+   verificar se um arquivo existe ou enviar um arquivo (`count`, `list`,
+   `exists`, `send`). Nenhum conteúdo sai do celular sem você aprovar o diretório.
+5. **Upload:** quando você pede o backup de um arquivo, o Muse recebe o arquivo
+   do app (em partes de 320 KB, com até 5 partes em voo e confirmação de cada
+   uma) e faz o upload para o destino que você escolheu — por exemplo, a pasta
+   “Eden Emulador” no Google Drive. **O app não envia nada ao Drive sozinho.**
 
-The app is an extension of Muse on the phone: Muse commands it to
-count files, check whether a file exists, list a directory, or hand
-over a file, and Muse does the rest.
+O app é uma extensão do Muse no celular: o Muse comanda, o app executa, e o
+Muse faz o resto.
 
-## Install (APK)
+## O que o app mostra
 
-Every push to `main` builds a debug APK in GitHub Actions
-(`.github/workflows/build-apk.yml`). Download it from the Actions run
-for the latest commit, under Artifacts: `muse-bridge-debug-apk`.
-Install the APK on the user's own phone, then follow `docs/SETUP.md`
-to pair and grant a folder.
+- **Status do relay** visível na tela (conectado, conectando ou desconectado),
+  com o último comando recebido e botão para reconectar.
+- **Notificação** toda vez que o Muse se conecta ao relay.
+- **Funcionamento em segundo plano**, com serviço em primeiro plano, para
+  continuar respondendo mesmo com o app fechado.
+- **Código de pareamento** completo na tela, com botão para copiar a chave e
+  QR code para parear.
+- Paleta cinza escuro com bege e verde oliva.
 
-## Docs
+## Instalar (APK)
 
-- `docs/ARCHITECTURE.md` — pairing, permissions and security model
-- `docs/SETUP.md` — how to build, install and pair
-- `docs/MUSE_CONNECTOR.md` — how Muse talks to the paired phone
-- `docs/V2_PLAN.md` — planned full-phone access (V2, not built yet)
+Cada push para a `main` gera um APK de depuração no GitHub Actions
+(`.github/workflows/build-apk.yml`). Baixe-o na execução mais recente, em
+Artifacts: `muse-bridge-debug-apk`. Instale o APK no seu próprio celular e
+siga o `docs/SETUP.md` para parear e liberar o acesso.
+
+> **Atenção:** ao instalar uma versão nova por cima da anterior, a liberação de
+> “acesso a todos os arquivos” pode se perder. Depois de instalar, abra o app
+> e confira se o acesso está liberado; se não estiver, toque novamente em
+> “Liberar acesso a todos os arquivos”.
+
+## Documentação
+
+- `docs/ARCHITECTURE.md` — pareamento, permissões e modelo de segurança
+- `docs/SETUP.md` — como compilar, instalar e parear
+- `docs/MUSE_CONNECTOR.md` — como o Muse fala com o celular pareado
+- `docs/V3_IOT_CHANNEL.md` — o canal criptografado Muse ↔ Bridge (V3)
+- `docs/V2_PLAN.md` — plano de acesso completo ao celular (V2, não construído)
 - `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`
 
-## Project layout
+## Estrutura do projeto
 
-- `app/` — Android app (Kotlin, minSdk 26, targetSdk 34)
-  - `MainActivity.kt` — pairing screen, folder picker, granted-folder list
-  - `PairingStore.kt` — pairing token storage (EncryptedSharedPreferences)
-  - `FolderGrantStore.kt` — SAF folder URIs the user granted
-  - `FileListing.kt` — list files in a granted folder
-  - `DriveUpload.kt` — chunked, resumable upload of one file to Drive
-  - `BridgeService.kt` — the paired file-listing / upload service
+- `app/` — app Android (Kotlin, minSdk 26, targetSdk 34)
+  - `MainActivity.kt` — tela de pareamento, status do relay e permissões
+  - `PairingStore.kt` — token de pareamento (EncryptedSharedPreferences)
+  - `PairingMethods.kt` — código curto, link e QR code de pareamento
+  - `FolderGrantStore.kt` — pastas liberadas pelo usuário
+  - `BridgeCommandExecutor.kt` — comandos `count`, `list`, `exists`
+  - `RelayClient.kt` — cliente WebSocket seguro (só aceita `wss://`)
+  - `RelayService.kt` — serviço em primeiro plano: mantém o relay, responde
+    comandos e envia arquivos em partes
+  - `AnyDirectoryAccess.kt` — permissão de acesso a todos os arquivos
+- `cloudflare-worker/` — relay WebSocket (Cloudflare Workers + Durable Object)
+- `server/` — relay Node.js (alternativa, não usada em produção)
+
+## Segurança
+
+- Conexão **somente com o token**: só quem tem o token entra no canal do aparelho.
+- Transporte com **TLS** (`wss://`); o relay nunca lê o conteúdo das mensagens.
+- Comandos permitidos apenas dentro dos diretórios liberados; `..` é rejeitado.
+- **Atenção:** a camada de criptografia de ponta a ponta (AES-256-GCM) descrita
+  em `docs/V3_IOT_CHANNEL.md` ainda não está implementada — hoje os comandos
+  viajam como JSON em base64 sobre TLS. É o próximo passo de segurança.
 
 ## Status
 
-Steps 1–4 done in code: scaffold, pairing screen + folder grants,
-file listing, and chunked Drive upload. Step 5 is the test on the
-user's own phone (install, pair, grant the Eden folder, list, then
-upload one file). See `docs/SETUP.md`.
+Canal Muse ↔ celular funcionando de ponta a ponta via relay na Cloudflare:
+listagem, contagem e verificação de arquivos testadas no aparelho, e
+transferência de arquivos em partes testada com arquivos pequenos (um zip
+chegou intacto e um arquivo de 7,5 MB foi transferido). Falta medir a
+velocidade da transferência rápida (320 KB, 5 partes em voo) com um arquivo
+grande e concluir o upload de teste do Metroid Dread (4,4 GB) para o Drive.
+Veja o `docs/SETUP.md`.
