@@ -18,6 +18,10 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Release assinado com o keystore de debug (o mesmo que o
+            // Android gera localmente): o APK instala normalmente e não
+            // é um build de debug. Não há keystore de produção.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     packaging {
