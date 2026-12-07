@@ -135,6 +135,7 @@ class MainActivity : AppCompatActivity() {
                 .getSignedInAccountFromIntent(result.data)
             val account = task.getResult(com.google.android.gms.common.api.ApiException::class.java)
             DriveAccount.rememberEmail(this, account?.email)
+            refreshDriveSection()
             findViewById<TextView>(R.id.statusText).text =
                 "Google Drive conectado: ${account?.email ?: ""}"
         } catch (e: Exception) {
@@ -143,34 +144,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showDriveMenu() {
+    private fun refreshDriveSection() {
         val email = DriveAccount.savedEmail(this)
-        if (email != null && DriveAccount.signedInAccount(this) != null) {
-            AlertDialog.Builder(this)
-                .setTitle("Google Drive")
-                .setMessage("Conectado como $email.\n\nO Muse pode pedir ao app para enviar arquivos direto para o Drive.")
-                .setPositiveButton("Fechar", null)
-                .setNegativeButton("Desconectar") { _, _ ->
-                    DriveAccount.signOut(this)
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Google Drive desconectado."
-                }
-                .show()
-        } else {
-            driveSignIn.launch(DriveAccount.signInIntent(this))
+        val connected = email != null && DriveAccount.signedInAccount(this) != null
+        findViewById<TextView>(R.id.driveStatusText).text =
+            if (connected) "Conectado como $email.\n\nO Muse pode pedir ao app para enviar arquivos direto para o Drive."
+            else "Não conectado. Conecte sua conta Google para o app enviar arquivos direto ao Drive."
+        findViewById<Button>(R.id.driveConnectButton).text =
+            if (connected) "Desconectar do Google Drive" else "Conectar ao Google Drive"
+    }
+
+    private fun showSection(index: Int) {
+        val sections = listOf(
+            R.id.sectionStatus, R.id.sectionKey, R.id.sectionFiles, R.id.sectionDrive
+        )
+        val tabs = listOf(
+            Pair(R.id.tabStatusIcon, R.id.tabStatusLabel),
+            Pair(R.id.tabKeyIcon, R.id.tabKeyLabel),
+            Pair(R.id.tabFilesIcon, R.id.tabFilesLabel),
+            Pair(R.id.tabDriveIcon, R.id.tabDriveLabel)
+        )
+        sections.forEachIndexed { i, id ->
+            findViewById<android.view.View>(id).visibility =
+                if (i == index) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        tabs.forEachIndexed { i, (iconId, labelId) ->
+            val selected = i == index
+            val color = android.graphics.Color.parseColor(
+                if (selected) "#8A9A5B" else "#8A8A7A"
+            )
+            findViewById<android.widget.ImageView>(iconId).setColorFilter(color)
+            findViewById<TextView>(labelId).setTextColor(color)
         }
     }
 
     private fun showMenu(anchor: ImageButton) {
         val menu = PopupMenu(this, anchor)
         menu.menu.add("O que o Muse pode fazer")
-        menu.menu.add("Conectar ao Google Drive")
         menu.menu.add("Revogar pareamento")
         menu.menu.add("Sobre o app")
         menu.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "O que o Muse pode fazer" -> showWhatMuseCanDo()
-                "Conectar ao Google Drive" -> showDriveMenu()
                 "Revogar pareamento" -> {
                     pairingStore.revoke()
                     keyVisible = false
@@ -211,6 +226,20 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.menuButton).setOnClickListener {
             showMenu(it as ImageButton)
         }
+        findViewById<android.view.View>(R.id.tabStatus).setOnClickListener { showSection(0) }
+        findViewById<android.view.View>(R.id.tabKey).setOnClickListener { showSection(1) }
+        findViewById<android.view.View>(R.id.tabFiles).setOnClickListener { showSection(2) }
+        findViewById<android.view.View>(R.id.tabDrive).setOnClickListener { showSection(3) }
+        findViewById<Button>(R.id.driveConnectButton).setOnClickListener {
+            if (DriveAccount.signedInAccount(this) != null) {
+                DriveAccount.signOut(this)
+                refreshDriveSection()
+            } else {
+                driveSignIn.launch(DriveAccount.signInIntent(this))
+            }
+        }
+        showSection(0)
+        refreshDriveSection()
         findViewById<Button>(R.id.reconnectButton).setOnClickListener {
             stopService(Intent(this, RelayService::class.java))
             startForegroundService(Intent(this, RelayService::class.java))
