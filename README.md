@@ -36,12 +36,14 @@ explicitamente, como os jogos e as configurações do emulador Eden.
    entre o Muse e o seu celular — ele não lê o conteúdo — e cada aparelho tem
    seu próprio canal, identificado pelo token de pareamento.
 4. **Comandos:** o Muse pede ao app para contar arquivos, listar um diretório,
-   verificar se um arquivo existe ou enviar um arquivo (`count`, `list`,
-   `exists`, `send`). Nenhum conteúdo sai do celular sem você aprovar o diretório.
-5. **Upload:** quando você pede o backup de um arquivo, o Muse recebe o arquivo
-   do app (em partes de 320 KB, com até 5 partes em voo e confirmação de cada
-   uma) e faz o upload para o destino que você escolheu — por exemplo, a pasta
-   “Eden Emulador” no Google Drive. **O app não envia nada ao Drive sozinho.**
+   verificar se um arquivo existe, enviar um arquivo (`count`, `list`,
+   `exists`, `send`) ou enviar um arquivo direto ao Drive (`upload_to_drive`).
+   Nenhum conteúdo sai do celular sem você aprovar o diretório.
+5. **Upload direto ao Drive:** quando você pede o backup de um arquivo, o Muse
+   indica ao app o arquivo de origem e a pasta de destino, e o app faz o upload
+   direto para o Google Drive — por exemplo, a pasta “Eden Emulador” — com
+   upload resumível em partes de 256 KB. Para isso, conecte sua conta Google
+   no menu do app (“Conectar ao Google Drive”). O arquivo não passa pelo Muse.
 
 O app é uma extensão do Muse no celular: o Muse comanda, o app executa, e o
 Muse faz o resto.
