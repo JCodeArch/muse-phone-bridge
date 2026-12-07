@@ -116,24 +116,61 @@ class MainActivity : AppCompatActivity() {
                 "• Listar arquivos — ver nomes, tamanhos e datas de uma pasta\n" +
                 "• Contar arquivos — quantos arquivos há em um diretório\n" +
                 "• Verificar se um arquivo existe — por nome e caminho\n" +
-                "• Receber um arquivo — o app envia o arquivo ao Muse, e o " +
-                "Muse faz o upload para o Drive que você escolheu\n\n" +
-                "O app nunca envia nada ao Drive sozinho, não lê contatos, " +
-                "mensagens, localização ou câmera, e você pode revogar o " +
-                "pareamento a qualquer momento no menu."
+                "• Receber um arquivo — o app envia o arquivo ao Muse\n" +
+                "• Enviar um arquivo ao Drive — o Muse indica o arquivo de " +
+                "origem e a pasta de destino, e o app faz o upload direto " +
+                "para o Drive (precisa conectar o Google Drive no menu)\n\n" +
+                "O app não lê contatos, mensagens, localização ou câmera, " +
+                "e você pode revogar o pareamento a qualquer momento no menu."
             )
             .setPositiveButton("Fechar", null)
             .show()
     }
 
+    private val driveSignIn = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        try {
+            val task = com.google.android.gms.auth.api.signin.GoogleSignIn
+                .getSignedInAccountFromIntent(result.data)
+            val account = task.getResult(com.google.android.gms.common.api.ApiException::class.java)
+            DriveAccount.rememberEmail(this, account?.email)
+            findViewById<TextView>(R.id.statusText).text =
+                "Google Drive conectado: ${account?.email ?: ""}"
+        } catch (e: Exception) {
+            findViewById<TextView>(R.id.statusText).text =
+                "Não foi possível conectar ao Google Drive."
+        }
+    }
+
+    private fun showDriveMenu() {
+        val email = DriveAccount.savedEmail(this)
+        if (email != null && DriveAccount.signedInAccount(this) != null) {
+            AlertDialog.Builder(this)
+                .setTitle("Google Drive")
+                .setMessage("Conectado como $email.\n\nO Muse pode pedir ao app para enviar arquivos direto para o Drive.")
+                .setPositiveButton("Fechar", null)
+                .setNegativeButton("Desconectar") { _, _ ->
+                    DriveAccount.signOut(this)
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Google Drive desconectado."
+                }
+                .show()
+        } else {
+            driveSignIn.launch(DriveAccount.signInIntent(this))
+        }
+    }
+
     private fun showMenu(anchor: ImageButton) {
         val menu = PopupMenu(this, anchor)
         menu.menu.add("O que o Muse pode fazer")
+        menu.menu.add("Conectar ao Google Drive")
         menu.menu.add("Revogar pareamento")
         menu.menu.add("Sobre o app")
         menu.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "O que o Muse pode fazer" -> showWhatMuseCanDo()
+                "Conectar ao Google Drive" -> showDriveMenu()
                 "Revogar pareamento" -> {
                     pairingStore.revoke()
                     keyVisible = false

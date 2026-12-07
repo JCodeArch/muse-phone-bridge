@@ -207,6 +207,70 @@ class RelayService : Service() {
         })
     }
 
+    /** Uploads a file straight from the phone to a Drive folder.
+     *  Muse names the source file and the destination folder over the
+     *  relay; the file never travels through Muse. Needs the Google
+     *  Drive account connected in the app menu. Progress and the
+     *  result go back to Muse over the relay. */
+    private fun uploadToDrive(path: String, driveFolderId: String) {
+        val file = java.io.File(path)
+        if (!file.isFile) {
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "upload-error")
+                put("path", path)
+                put("error", "not a file")
+            })
+            return
+        }
+        val drive = DriveAccount.driveService(this)
+        if (drive == null) {
+            setStatus("connected", "Drive não conectado: conecte no menu do app.")
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "upload-error")
+                put("path", path)
+                put("error", "drive_not_connected")
+            })
+            return
+        }
+        sendBlobJson(org.json.JSONObject().apply {
+            put("cmd", "upload-start")
+            put("name", file.name)
+            put("size", file.length())
+        })
+        setStatus("connected", "Enviando ${file.name} ao Drive...")
+        try {
+            var lastSent = -1
+            val driveFileId = DriveUpload(this).uploadFile(
+                drive, file, driveFolderId
+            ) { progress ->
+                val pct = (100 * progress.uploadedBytes / progress.totalBytes).toInt()
+                if (pct != lastSent && pct % 10 == 0) {
+                    lastSent = pct
+                    sendBlobJson(org.json.JSONObject().apply {
+                        put("cmd", "upload-progress")
+                        put("name", file.name)
+                        put("uploaded", progress.uploadedBytes)
+                        put("total", progress.totalBytes)
+                    })
+                }
+            }
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "upload-done")
+                put("name", file.name)
+                put("size", file.length())
+                put("drive_file_id", driveFileId)
+            })
+            setStatus("connected", "Upload concluído: ${file.name}")
+        } catch (e: Exception) {
+            setStatus("connected", "Erro no upload: ${e.message}")
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "upload-error")
+                put("path", path)
+                put("error", e.message ?: "upload failed")
+            })
+        }
+    }
+
     private fun handleCommand(base64Data: String) {
         Thread {
             try {
@@ -223,6 +287,15 @@ class RelayService : Service() {
                         .putLong("updated_at", System.currentTimeMillis())
                         .apply()
                     sendFile(path)
+                    return@Thread
+                }
+                if (action == "upload_to_drive") {
+                    val driveFolderId = cmd.optString("drive_folder_id")
+                    getSharedPreferences("relay_state", MODE_PRIVATE).edit()
+                        .putString("last_command", "upload_to_drive $path")
+                        .putLong("updated_at", System.currentTimeMillis())
+                        .apply()
+                    uploadToDrive(path, driveFolderId)
                     return@Thread
                 }
                 val executor = BridgeCommandExecutor(this)

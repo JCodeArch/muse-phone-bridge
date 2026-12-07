@@ -10,7 +10,7 @@ import com.google.api.services.drive.model.File
 import java.io.BufferedInputStream
 
 /**
- * Uploads ONE file from a granted folder to a chosen Drive folder.
+ * Uploads ONE file to a chosen Drive folder.
  *
  * - Chunked, resumable upload (MediaHttpUploader), so multi-GB game files
  *   survive a dropped connection.
@@ -21,6 +21,26 @@ import java.io.BufferedInputStream
 class DriveUpload(private val context: Context) {
 
     data class Progress(val uploadedBytes: Long, val totalBytes: Long)
+
+    private fun doUpload(
+        drive: Drive,
+        metadata: File,
+        content: InputStreamContent,
+        fileSizeBytes: Long,
+        onProgress: (Progress) -> Unit
+    ): String {
+        val request = drive.files().create(metadata, content)
+        request.mediaHttpUploader.apply {
+            isDirectUploadEnabled = false
+            chunkSize = MediaHttpUploader.DEFAULT_CHUNK_SIZE // 256 KB
+            progressListener = object : MediaHttpUploaderProgressListener {
+                override fun progressChanged(uploader: MediaHttpUploader) {
+                    onProgress(Progress(uploader.numBytesUploaded, fileSizeBytes))
+                }
+            }
+        }
+        return request.execute().id
+    }
 
     fun upload(
         drive: Drive,
@@ -41,17 +61,23 @@ class DriveUpload(private val context: Context) {
         val content = InputStreamContent(null, stream).apply {
             length = fileSizeBytes
         }
-        val request = drive.files().create(metadata, content)
-        request.mediaHttpUploader.apply {
-            isDirectUploadEnabled = false
-            chunkSize = MediaHttpUploader.DEFAULT_CHUNK_SIZE // 256 KB
-            progressListener = object : MediaHttpUploaderProgressListener {
-                override fun progressChanged(uploader: MediaHttpUploader) {
-                    onProgress(Progress(uploader.numBytesUploaded, fileSizeBytes))
-                }
-            }
+        return doUpload(drive, metadata, content, fileSizeBytes, onProgress)
+    }
+
+    /** Upload a plain file from storage (the relay's upload_to_drive command). */
+    fun uploadFile(
+        drive: Drive,
+        file: java.io.File,
+        driveFolderId: String,
+        onProgress: (Progress) -> Unit
+    ): String {
+        val metadata = File().apply {
+            name = file.name
+            parents = listOf(driveFolderId)
         }
-        val created = request.execute()
-        return created.id
+        val content = InputStreamContent(
+            null, BufferedInputStream(java.io.FileInputStream(file))
+        ).apply { length = file.length() }
+        return doUpload(drive, metadata, content, file.length(), onProgress)
     }
 }
