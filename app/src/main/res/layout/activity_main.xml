@@ -197,6 +197,31 @@
                     android:textColor="#6E6A5E"
                     android:textSize="13sp" />
 
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Validade da chave"
+                    android:textColor="#23282A"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <Spinner
+                    android:id="@+id/keyExpirySpinner"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:entries="@array/key_expiry_options" />
+
+                <TextView
+                    android:id="@+id/keyExpiryText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Sem expiração."
+                    android:textColor="#6E6A5E"
+                    android:textSize="13sp" />
+
                 <Button
                     android:id="@+id/copyKeyButton"
                     android:layout_width="match_parent"
