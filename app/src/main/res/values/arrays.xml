@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="key_expiry_options">
+        <item>Sem expiração</item>
+        <item>1 hora</item>
+        <item>6 horas</item>
+        <item>1 dia</item>
+        <item>7 dias</item>
+        <item>30 dias</item>
+    </string-array>
+</resources>
