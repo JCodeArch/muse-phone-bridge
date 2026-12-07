@@ -48,7 +48,7 @@ class RelayService : Service() {
             Notification.Builder(this, "bridge_connection")
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("Muse Bridge")
-                .setContentText("Conectado ao relay, aguardando comandos do Muse.")
+                .setContentText("Conectado ao Muse, aguardando comandos.")
                 .build()
         )
     }
@@ -77,10 +77,25 @@ class RelayService : Service() {
         )
     }
 
+    /** Progresso da ação em andamento, lido pela tela a cada 2 s. */
+    private fun setActionProgress(label: String, pct: Int) {
+        getSharedPreferences("relay_state", MODE_PRIVATE).edit()
+            .putBoolean("progress_visible", true)
+            .putString("progress_label", label)
+            .putInt("progress_pct", pct.coerceIn(0, 100))
+            .apply()
+    }
+
+    private fun clearActionProgress() {
+        getSharedPreferences("relay_state", MODE_PRIVATE).edit()
+            .putBoolean("progress_visible", false)
+            .apply()
+    }
+
     private fun connect() {
         val token = PairingStore(this).token()
         val url = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id=$token"
-        setStatus("connecting", "Conectando ao relay...")
+        setStatus("connecting", "Conectando ao Muse...")
         val client = RelayClient(
             relayUrl = url,
             deviceId = token,
@@ -89,14 +104,14 @@ class RelayService : Service() {
                 when {
                     status == "connected" -> {
                         reconnectAttempt = 0
-                        setStatus("connected", "Conectado ao relay")
-                        notifyConnection("Muse conectou ao relay.")
+                        setStatus("connected", "Conectado ao Muse")
+                        notifyConnection("O Muse conectou ao app.")
                     }
                     status.startsWith("disconnected") || status == "closed" -> {
-                        setStatus("disconnected", "Desconectado do relay: $status")
+                        setStatus("disconnected", "Desconectado do Muse: $status")
                         scheduleReconnect()
                     }
-                    else -> setStatus("connecting", "Relay: $status")
+                    else -> setStatus("connecting", "Conexão: $status")
                 }
             }
         )
@@ -198,8 +213,13 @@ class RelayService : Service() {
                     })
                 }
             }
+            setActionProgress(
+                "Enviando ${file.name} ao Muse",
+                acked.size * 100 / totalChunks
+            )
             synchronized(ackLock) { ackLock.wait(2000) }
         }
+        clearActionProgress()
         sendBlobJson(org.json.JSONObject().apply {
             put("cmd", "send-done")
             put("name", file.name)
@@ -238,12 +258,14 @@ class RelayService : Service() {
             put("size", file.length())
         })
         setStatus("connected", "Enviando ${file.name} ao Drive...")
+        setActionProgress("Enviando ${file.name} ao Drive", 0)
         try {
             var lastSent = -1
             val driveFileId = DriveUpload(this).uploadFile(
                 drive, file, driveFolderId
             ) { progress ->
                 val pct = (100 * progress.uploadedBytes / progress.totalBytes).toInt()
+                setActionProgress("Enviando ${file.name} ao Drive", pct)
                 if (pct != lastSent && pct % 10 == 0) {
                     lastSent = pct
                     sendBlobJson(org.json.JSONObject().apply {
@@ -260,8 +282,10 @@ class RelayService : Service() {
                 put("size", file.length())
                 put("drive_file_id", driveFileId)
             })
+            clearActionProgress()
             setStatus("connected", "Upload concluído: ${file.name}")
         } catch (e: Exception) {
+            clearActionProgress()
             setStatus("connected", "Erro no upload: ${e.message}")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")

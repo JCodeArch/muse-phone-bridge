@@ -61,13 +61,47 @@ class MainActivity : AppCompatActivity() {
             }
         )
         big.text = when (status) {
-            "connected" -> "Conectado ao relay"
-            "connecting" -> "Conectando ao relay..."
-            else -> "Desconectado do relay"
+            "connected" -> "Conectado ao Muse"
+            "connecting" -> "Conectando ao Muse..."
+            else -> "Desconectado do Muse"
         }
+        if (status == "connected" || status == "connecting") startDotPulse(dot)
+        else stopDotPulse(dot)
         findViewById<TextView>(R.id.relayLastCommand).text =
             if (lastCommand != null) "Último comando: $lastCommand"
             else "Nenhum comando recebido ainda."
+        // Progresso da ação em andamento (upload ao Drive ou envio ao Muse).
+        val progressVisible = prefs.getBoolean("progress_visible", false)
+        val progressBar = findViewById<android.widget.ProgressBar>(R.id.actionProgressBar)
+        val progressLabel = findViewById<TextView>(R.id.actionProgressLabel)
+        if (progressVisible) {
+            val pct = prefs.getInt("progress_pct", 0)
+            progressLabel.text = prefs.getString("progress_label", "") + " — $pct%"
+            progressLabel.visibility = android.view.View.VISIBLE
+            progressBar.progress = pct
+            progressBar.visibility = android.view.View.VISIBLE
+        } else {
+            progressLabel.visibility = android.view.View.GONE
+            progressBar.visibility = android.view.View.GONE
+        }
+    }
+
+    private var dotPulse: android.animation.ObjectAnimator? = null
+
+    private fun startDotPulse(dot: TextView) {
+        if (dotPulse?.isRunning == true) return
+        dotPulse = android.animation.ObjectAnimator.ofFloat(dot, "alpha", 1f, 0.45f).apply {
+            duration = 700
+            repeatMode = android.animation.ValueAnimator.REVERSE
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            start()
+        }
+    }
+
+    private fun stopDotPulse(dot: TextView) {
+        dotPulse?.cancel()
+        dotPulse = null
+        dot.alpha = 1f
     }
 
     private val allFilesSwitchListener =
@@ -165,8 +199,16 @@ class MainActivity : AppCompatActivity() {
             Pair(R.id.tabDriveIcon, R.id.tabDriveLabel)
         )
         sections.forEachIndexed { i, id ->
-            findViewById<android.view.View>(id).visibility =
-                if (i == index) android.view.View.VISIBLE else android.view.View.GONE
+            val view = findViewById<android.view.View>(id)
+            if (i == index) {
+                view.visibility = android.view.View.VISIBLE
+                // Animação de entrada: sobe um pouco e aparece.
+                view.alpha = 0f
+                view.translationY = 24f
+                view.animate().alpha(1f).translationY(0f).setDuration(220).start()
+            } else {
+                view.visibility = android.view.View.GONE
+            }
         }
         tabs.forEachIndexed { i, (iconId, labelId) ->
             val selected = i == index
@@ -176,6 +218,13 @@ class MainActivity : AppCompatActivity() {
             findViewById<android.widget.ImageView>(iconId).setColorFilter(color)
             findViewById<TextView>(labelId).setTextColor(color)
         }
+    }
+
+    private fun bounceTab(iconId: Int) {
+        val icon = findViewById<android.widget.ImageView>(iconId)
+        icon.animate().scaleX(1.25f).scaleY(1.25f).setDuration(120).withEndAction {
+            icon.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+        }.start()
     }
 
     private fun showMenu(anchor: ImageButton) {
@@ -226,10 +275,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.menuButton).setOnClickListener {
             showMenu(it as ImageButton)
         }
-        findViewById<android.view.View>(R.id.tabStatus).setOnClickListener { showSection(0) }
-        findViewById<android.view.View>(R.id.tabKey).setOnClickListener { showSection(1) }
-        findViewById<android.view.View>(R.id.tabFiles).setOnClickListener { showSection(2) }
-        findViewById<android.view.View>(R.id.tabDrive).setOnClickListener { showSection(3) }
+        findViewById<android.view.View>(R.id.tabStatus).setOnClickListener { showSection(0); bounceTab(R.id.tabStatusIcon) }
+        findViewById<android.view.View>(R.id.tabKey).setOnClickListener { showSection(1); bounceTab(R.id.tabKeyIcon) }
+        findViewById<android.view.View>(R.id.tabFiles).setOnClickListener { showSection(2); bounceTab(R.id.tabFilesIcon) }
+        findViewById<android.view.View>(R.id.tabDrive).setOnClickListener { showSection(3); bounceTab(R.id.tabDriveIcon) }
         findViewById<Button>(R.id.driveConnectButton).setOnClickListener {
             if (DriveAccount.signedInAccount(this) != null) {
                 DriveAccount.signOut(this)
@@ -243,7 +292,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.reconnectButton).setOnClickListener {
             stopService(Intent(this, RelayService::class.java))
             startForegroundService(Intent(this, RelayService::class.java))
-            findViewById<TextView>(R.id.relayLastCommand).text = "Reconectando ao relay..."
+            findViewById<TextView>(R.id.relayLastCommand).text = "Reconectando ao Muse..."
         }
         findViewById<ImageButton>(R.id.eyeButton).setOnClickListener {
             keyVisible = !keyVisible
