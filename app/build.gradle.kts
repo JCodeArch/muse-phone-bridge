@@ -15,13 +15,33 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        // Release assinado com uma chave estável guardada como segredo
+        // no GitHub (KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_ALIAS/
+        // KEY_PASSWORD): assim o APK de cada build tem a mesma
+        // assinatura e instala por cima da versão anterior. Sem os
+        // segredos (build local), usa o keystore de debug.
+        create("release") {
+            val ksFile = System.getenv("KEYSTORE_FILE")
+            if (ksFile != null) {
+                storeFile = file(ksFile)
+                storeType = "PKCS12"
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            } else {
+                storeFile = file("${System.getProperty("user.home")}/.android/debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Release assinado com o keystore de debug (o mesmo que o
-            // Android gera localmente): o APK instala normalmente e não
-            // é um build de debug. Não há keystore de produção.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     packaging {
