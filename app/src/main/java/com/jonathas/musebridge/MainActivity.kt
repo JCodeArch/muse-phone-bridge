@@ -6,26 +6,30 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Button
+import android.widget.CompoundButton
+import android.widget.ImageButton
+import android.widget.PopupMenu
+import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * Pairing screen + folder grants + all-files access (V2 permission).
+ * Tela principal do Muse Bridge.
  *
- * - Shows the pairing code (generated once, stored encrypted).
- * - "Liberar acesso a todos os arquivos" opens the Android Settings
- *   screen for All files access (MANAGE_EXTERNAL_STORAGE). This is the
- *   system permission the app was missing: with it, the app can read
- *   any directory on shared storage, not only folders picked below.
- * - Lets the user pick a folder with the Android folder picker (SAF).
- * - Lists the granted folders on screen, so the user can see them.
+ * - Mostra o status do relay (lido do RelayService, em primeiro plano).
+ * - Chave de pareamento oculta por padrão, com olho para mostrar/ocultar.
+ * - Permissão aos arquivos com interruptor (abre as configurações do Android)
+ *   e botões circulares para liberar todos os arquivos ou escolher uma pasta.
+ * - Menu hambúrguer com "O que o Muse pode fazer", revogar pareamento e sobre.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var pairingStore: PairingStore
     private lateinit var folderGrantStore: FolderGrantStore
     private lateinit var anyDirectoryAccess: AnyDirectoryAccess
+    private var keyVisible = false
 
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -45,7 +49,6 @@ class MainActivity : AppCompatActivity() {
     private fun refreshRelayStatus() {
         val prefs = getSharedPreferences("relay_state", MODE_PRIVATE)
         val status = prefs.getString("status", "connecting") ?: "connecting"
-        val detail = prefs.getString("detail", "Conectando ao relay...") ?: ""
         val lastCommand = prefs.getString("last_command", null)
         val dot = findViewById<TextView>(R.id.relayDot)
         val big = findViewById<TextView>(R.id.relayStatusBig)
@@ -62,11 +65,20 @@ class MainActivity : AppCompatActivity() {
             "connecting" -> "Conectando ao relay..."
             else -> "Desconectado do relay"
         }
-        findViewById<TextView>(R.id.relayStatus).text = detail
         findViewById<TextView>(R.id.relayLastCommand).text =
             if (lastCommand != null) "Último comando: $lastCommand"
             else "Nenhum comando recebido ainda."
     }
+
+    private val allFilesSwitchListener =
+        CompoundButton.OnCheckedChangeListener { _, isChecked ->
+            // The system permission can only be granted in Settings;
+            // the switch opens Settings and reflects the real state on return.
+            openAllFilesSettings()
+            findViewById<TextView>(R.id.allFilesStatus).text =
+                if (isChecked) "Abrindo as configurações para liberar o acesso..."
+                else "Abrindo as configurações. Desligue o acesso lá, se quiser."
+        }
 
     private val pickFolder = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -81,6 +93,70 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openAllFilesSettings() {
+        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+        intent.data = Uri.parse("package:$packageName")
+        startActivity(intent)
+    }
+
+    private fun showKey(masked: Boolean) {
+        val code = findViewById<TextView>(R.id.pairingCode)
+        code.text = if (masked) "•".repeat(12) else pairingStore.token()
+        findViewById<ImageButton>(R.id.eyeButton).setImageResource(
+            if (masked) R.drawable.ic_eye else R.drawable.ic_eye_off
+        )
+    }
+
+    private fun showWhatMuseCanDo() {
+        AlertDialog.Builder(this)
+            .setTitle("O que o Muse pode fazer")
+            .setMessage(
+                "O Muse só age nos diretórios que você liberou, e só depois " +
+                "de você aprovar o diretório no chat.\n\n" +
+                "• Listar arquivos — ver nomes, tamanhos e datas de uma pasta\n" +
+                "• Contar arquivos — quantos arquivos há em um diretório\n" +
+                "• Verificar se um arquivo existe — por nome e caminho\n" +
+                "• Receber um arquivo — o app envia o arquivo ao Muse, e o " +
+                "Muse faz o upload para o Drive que você escolheu\n\n" +
+                "O app nunca envia nada ao Drive sozinho, não lê contatos, " +
+                "mensagens, localização ou câmera, e você pode revogar o " +
+                "pareamento a qualquer momento no menu."
+            )
+            .setPositiveButton("Fechar", null)
+            .show()
+    }
+
+    private fun showMenu(anchor: ImageButton) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add("O que o Muse pode fazer")
+        menu.menu.add("Revogar pareamento")
+        menu.menu.add("Sobre o app")
+        menu.setOnMenuItemClickListener { item ->
+            when (item.title.toString()) {
+                "O que o Muse pode fazer" -> showWhatMuseCanDo()
+                "Revogar pareamento" -> {
+                    pairingStore.revoke()
+                    keyVisible = false
+                    showKey(masked = true)
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Pareamento revogado. Um novo código foi gerado."
+                    stopService(Intent(this, RelayService::class.java))
+                    startForegroundService(Intent(this, RelayService::class.java))
+                }
+                "Sobre o app" -> AlertDialog.Builder(this)
+                    .setTitle("Muse Bridge")
+                    .setMessage(
+                        "Extensão do Muse no seu celular: o Muse pede, o app " +
+                        "executa — e só dentro do que você liberou."
+                    )
+                    .setPositiveButton("Fechar", null)
+                    .show()
+            }
+            true
+        }
+        menu.show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -88,17 +164,27 @@ class MainActivity : AppCompatActivity() {
         folderGrantStore = FolderGrantStore(this)
         anyDirectoryAccess = AnyDirectoryAccess()
 
-        findViewById<TextView>(R.id.pairingCode).text = pairingStore.token()
+        showKey(masked = true)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         startForegroundService(Intent(this, RelayService::class.java))
+        findViewById<ImageButton>(R.id.menuButton).setOnClickListener {
+            showMenu(it as ImageButton)
+        }
         findViewById<Button>(R.id.reconnectButton).setOnClickListener {
             stopService(Intent(this, RelayService::class.java))
             startForegroundService(Intent(this, RelayService::class.java))
-            findViewById<TextView>(R.id.relayStatus).text = "Reconectando ao relay..."
+            findViewById<TextView>(R.id.relayLastCommand).text = "Reconectando ao relay..."
+        }
+        findViewById<ImageButton>(R.id.eyeButton).setOnClickListener {
+            keyVisible = !keyVisible
+            showKey(masked = !keyVisible)
+            findViewById<TextView>(R.id.statusText).text =
+                if (keyVisible) "Chave visível. Toque no olho para ocultar."
+                else "Chave oculta."
         }
         findViewById<Button>(R.id.copyKeyButton).setOnClickListener {
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -117,21 +203,13 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             findViewById<TextView>(R.id.statusText).text = "Não foi possível gerar o QR code."
         }
-        findViewById<Button>(R.id.allFilesButton).setOnClickListener {
-            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-            intent.data = Uri.parse("package:$packageName")
-            startActivity(intent)
+        findViewById<Switch>(R.id.allFilesSwitch)
+            .setOnCheckedChangeListener(allFilesSwitchListener)
+        findViewById<ImageButton>(R.id.allFilesButton).setOnClickListener {
+            openAllFilesSettings()
         }
-        findViewById<Button>(R.id.pickFolderButton).setOnClickListener {
+        findViewById<ImageButton>(R.id.pickFolderButton).setOnClickListener {
             pickFolder.launch(null)
-        }
-        findViewById<Button>(R.id.revokeButton).setOnClickListener {
-            pairingStore.revoke()
-            findViewById<TextView>(R.id.pairingCode).text = pairingStore.token()
-            findViewById<TextView>(R.id.statusText).text =
-                "Pareamento revogado. Um novo código foi gerado."
-            stopService(Intent(this, RelayService::class.java))
-            startForegroundService(Intent(this, RelayService::class.java))
         }
         refreshFolders()
     }
@@ -150,6 +228,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshFolders() {
         val allFiles = anyDirectoryAccess.hasAllFilesAccess()
+        val sw = findViewById<Switch>(R.id.allFilesSwitch)
+        sw.setOnCheckedChangeListener(null)
+        sw.isChecked = allFiles
+        sw.setOnCheckedChangeListener(allFilesSwitchListener)
         findViewById<TextView>(R.id.allFilesStatus).text =
             if (allFiles) "Acesso a todos os arquivos: liberado"
             else "Acesso a todos os arquivos: não liberado"
@@ -157,9 +239,5 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.folderListText).text =
             if (granted.isEmpty()) "Nenhuma pasta liberada ainda."
             else granted.joinToString("\n")
-        findViewById<TextView>(R.id.statusText).text =
-            if (allFiles) "O app pode ler qualquer diretório do celular."
-            else if (granted.isEmpty()) "Nenhuma pasta liberada ainda."
-            else "${granted.size} pasta(s) liberada(s)."
     }
 }
