@@ -91,7 +91,20 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().remove("celebrate").apply()
             showCelebration()
         }
+        // Rede atual, mostrada na aba Drive.
+        findViewById<TextView>(R.id.driveNetworkText)?.text =
+            "Rede atual: ${currentNetworkLabel()}"
         refreshKeyExpiry()
+    }
+
+    private fun currentNetworkLabel(): String {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "sem conexão"
+        return when {
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "dados móveis"
+            else -> "outra rede"
+        }
     }
 
     /** Comemoração aleatória quando uma tarefa termina: o mascote do
@@ -481,6 +494,20 @@ class MainActivity : AppCompatActivity() {
             } else {
                 setDriveBusy(true)
                 driveSignIn.launch(DriveAccount.signInIntent(this))
+            }
+        }
+        // Uploads ao Drive só no Wi-Fi por padrão; o usuário pode
+        // liberar os dados móveis aqui na aba Drive.
+        val mobilePrefs = getSharedPreferences("bridge_prefs", MODE_PRIVATE)
+        findViewById<Switch>(R.id.mobileDataSwitch).apply {
+            isChecked = mobilePrefs.getBoolean("allow_mobile_uploads", false)
+            setOnCheckedChangeListener { _, checked ->
+                mobilePrefs.edit().putBoolean("allow_mobile_uploads", checked).apply()
+                ActivityLog.log(
+                    this@MainActivity,
+                    if (checked) "Uploads com dados móveis: permitido."
+                    else "Uploads com dados móveis: bloqueado (só Wi-Fi)."
+                )
             }
         }
 

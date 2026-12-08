@@ -255,7 +255,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 3)
+                put("version", 4)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -349,6 +349,19 @@ class RelayService : Service() {
         })
     }
 
+    /** Padrão: uploads ao Drive só acontecem no Wi-Fi. O Jonathas
+     *  pode liberar os dados móveis na aba Drive do app. Sem rede
+     *  nenhuma, deixa o upload tentar e falhar pelo erro de rede. */
+    private fun isMobileDataUploadBlocked(): Boolean {
+        val prefs = getSharedPreferences("bridge_prefs", MODE_PRIVATE)
+        if (prefs.getBoolean("allow_mobile_uploads", false)) return false
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        val onWifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        val onCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+        return !onWifi && onCellular
+    }
+
     /** Uploads a file straight from the phone to a Drive folder.
      *  Muse names the source file and the destination folder over the
      *  relay; the file never travels through Muse. Needs the Google
@@ -362,6 +375,16 @@ class RelayService : Service() {
                 put("cmd", "upload-error")
                 put("path", path)
                 put("error", "not a file")
+            })
+            return
+        }
+        if (isMobileDataUploadBlocked()) {
+            ActivityLog.log(this, "Upload recusado: só Wi-Fi (dados móveis desligados para uploads).")
+            setStatus("connected", "Upload recusado: sem Wi-Fi. Libere os dados móveis na aba Drive ou conecte ao Wi-Fi.")
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "upload-error")
+                put("path", path)
+                put("error", "mobile_data_not_allowed")
             })
             return
         }
