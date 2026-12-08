@@ -202,6 +202,21 @@ class RelayService : Service() {
         )
     }
 
+    /** Avisa quando um upload ao Drive termina (ou falha), para o
+     *  usuário não precisar ficar olhando o app. */
+    private fun notifyUpload(title: String, text: String) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(
+            2,
+            Notification.Builder(this, "bridge_connection")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setAutoCancel(true)
+                .build()
+        )
+    }
+
     private fun onRelayBlob(base64Data: String) {
         // Acknowledgements for file chunks arrive as blobs too.
         try {
@@ -352,10 +367,12 @@ class RelayService : Service() {
             })
             clearActionProgress()
             ActivityLog.log(this, "Upload concluído: ${file.name}.")
+            notifyUpload("Upload concluído", "${file.name} foi enviado ao Drive.")
             setStatus("connected", "Upload concluído: ${file.name}")
         } catch (e: Exception) {
             clearActionProgress()
             ActivityLog.log(this, "Upload falhou: ${file.name} (${e.message}).")
+            notifyUpload("Upload falhou", "Não foi possível enviar ${file.name} ao Drive.")
             setStatus("connected", "Erro no upload: ${e.message}")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
