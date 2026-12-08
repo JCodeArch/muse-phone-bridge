@@ -5,6 +5,12 @@ All notable changes to Muse Phone Bridge.
 ## [Unreleased] — Fase 0 da assistência remota (2026-12-08)
 
 ### Added
+- Aviso de reconexão: o app gera um ID de monitoramento (watch_id,
+  não secreto) e o mostra na aba Início com botão de copiar; o Worker
+  responde `GET /presence/<watch_id>` com `{"online": true/false}`; e
+  o script `muse_relay_watch.py` detecta a transição offline→online
+  para o Muse avisar no chat. O token de pareamento nunca entra no
+  monitoramento.
 - Criptografia de ponta a ponta no relay (protocolo v2): ECDH com chaves
   efêmeras por conexão + AES-256-GCM + HMAC por mensagem + contador
   anti-replay. O relay só vê blobs opacos. `CryptoChannel.kt` no app e

@@ -59,6 +59,9 @@ Muse faz o resto.
   quando o Muse está mesmo conectado; conectado só ao servidor, mostra
   "Aguardando o Muse...". Inclui o último comando recebido, a barra de
   progresso da ação em andamento e botão para reconectar.
+- **ID de monitoramento** na aba Início, com botão de copiar: um código
+  que só diz se o celular está online, para o aviso de reconexão. Não é
+  segredo e não dá acesso a nada.
 - **Validade da chave:** na aba Chave você escolhe por quanto tempo o Muse pode acessar
   (1 hora, 6 horas, 1 dia, 7 dias, 30 dias ou sem expiração) e acompanha a contagem
   regressiva. O countdown começa na primeira conexão do Muse e, quando expira,
@@ -68,8 +71,8 @@ Muse faz o resto.
   hora, e o histórico completo (últimas 100) num toque, com opção de limpar.
 - **Instruções ao Muse:** toda vez que o Muse conecta, o app envia as
   instruções de uso (em `app/src/main/assets/muse_instructions.txt`) e as
-  condições do aparelho (bateria e espaço livre), para o Muse saber o que
-  fazer em cada pedido: pedir permissão antes de acessar pastas, conferir
+  condições do aparelho (bateria, espaço livre e o ID de monitoramento),
+  para o Muse saber o que fazer em cada pedido: pedir permissão antes de acessar pastas, conferir
   espaço livre no Drive antes de subir arquivos grandes e conferir nome e
   tamanho no Drive depois de cada upload. O Muse não anuncia que recebeu
   as instruções, apenas responde que está tudo pronto.
@@ -107,6 +110,44 @@ Muse faz o resto.
 - O APK release é assinado sempre com a mesma chave (segredo `KEYSTORE_BASE64`
   no GitHub), então cada versão nova instala por cima da anterior.
 
+## Aviso de reconexão
+
+O Muse não fica conectado ao relay o tempo todo — ele conecta quando
+vai executar um comando. Por isso o celular não consegue "empurrar"
+um aviso direto ao Muse quando volta a ficar online. O aviso
+funciona por consulta de presença:
+
+1. **ID de monitoramento (watch_id):** o app gera um UUID aleatório
+   uma vez (guardado em `bridge_prefs`) e o mostra na aba Início, com
+   botão de copiar. Ele não é segredo e não dá acesso a nada: só
+   identifica este aparelho na consulta de presença.
+2. **Presença no relay:** o telefone envia o watch_id no `hello` e o
+   Worker mantém o registro atualizado (online na conexão e no
+   heartbeat, offline ao desconectar). Qualquer um pode consultar
+   `GET https://muse-bridge-relay.jonathas-js.workers.dev/presence/<watch_id>`
+   e receber `{"online": true/false}` — só um booleano, sem
+   autenticação. Se o registro ficar velho (sem heartbeat por mais de
+   2 minutos), ele vira offline sozinho.
+3. **Verificação (lado Muse):** `muse_relay_watch.py <watch_id> <state_file>`
+   faz uma consulta e compara com o estado anterior guardado no
+   arquivo de estado (`{"online": bool}`). Imprime `TRANSITION_ONLINE`
+   só quando muda de offline para online, `ONLINE` / `OFFLINE` quando
+   nada mudou, `TRANSITION_OFFLINE` na queda e `ERROR` se o endpoint
+   falhar (sem tocar no estado). Sem loops: uma checagem por execução.
+
+**Para ligar o monitoramento:** depois de implantar o Worker novo e
+instalar o APK novo, copie o watch_id da aba Início do app e crie um
+cron que rode a cada poucos minutos, por exemplo:
+
+```text
+python3 muse_relay_watch.py <watch_id> ~/.muse_bridge_presence.json
+```
+
+Quando a saída for `TRANSITION_ONLINE`, o Muse avisa no chat que o
+Bridge está disponível de novo. Nas demais saídas não há aviso. O
+token de pareamento nunca entra nisso: nem no script, nem no cron,
+nem no endpoint.
+
 ## Instalar (APK)
 
 Cada push para a `main` gera um APK release no GitHub Actions
@@ -142,12 +183,16 @@ siga o `docs/SETUP.md` para parear e liberar o acesso.
   - `CryptoChannel.kt` — criptografia de ponta a ponta (ECDH + AES-256-GCM
     + HMAC + anti-replay, protocolo v2)
   - `SessionAuditLog.kt` — log de auditoria append-only com hash encadeado
+  - `WatchId.kt` — ID de monitoramento (não secreto) para a consulta
+    de presença do relay
   - `AssistPolicy.kt` — blocklists duras e limites da assistência remota
     (base pronta; os comandos de assistência ainda não existem)
   - `RelayService.kt` — serviço em primeiro plano: mantém o relay, responde
     comandos e envia arquivos em partes
   - `AnyDirectoryAccess.kt` — permissão de acesso a todos os arquivos
 - `cloudflare-worker/` — relay WebSocket (Cloudflare Workers + Durable Object)
+- `muse_relay_watch.py` — verificação de presença do celular (aviso de
+  reconexão): uma consulta a `GET /presence/<watch_id>`, sem o token
 - `server/` — relay Node.js (alternativa, não usada em produção)
 
 ## Segurança
