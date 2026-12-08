@@ -87,6 +87,15 @@
                 </LinearLayout>
 
                 <TextView
+                    android:id="@+id/relayStatusDetail"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="#6E6480"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/relayLastCommand"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
