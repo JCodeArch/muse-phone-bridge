@@ -46,6 +46,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Reconectar: o usuário toca no botão e espera uma resposta. O
+    // texto "Reconectando..." some em até 2 s (o poller reescreve a
+    // linha), então o resultado vai num Toast quando o status assenta,
+    // e o motivo (detalhe) fica visível na tela — "Muse indisponível",
+    // "Chave expirada" ou similar, em vez de silêncio.
+    private var reconnectPending = false
+    private var reconnectStartedAt = 0L
+
     private fun refreshRelayStatus() {
         val prefs = getSharedPreferences("relay_state", MODE_PRIVATE)
         val status = prefs.getString("status", "connecting") ?: "connecting"
@@ -65,6 +73,38 @@ class MainActivity : AppCompatActivity() {
             "waiting" -> "Aguardando o Muse..."
             "connecting" -> "Conectando ao Muse..."
             else -> "Desconectado do Muse"
+        }
+        // Motivo do status, na tela: sem ele, um "Desconectado" não
+        // diz se foi a internet, a chave expirada ou o servidor.
+        val detail = prefs.getString("detail", null)
+        val detailView = findViewById<TextView>(R.id.relayStatusDetail)
+        if (detail.isNullOrBlank()) {
+            detailView.visibility = android.view.View.GONE
+        } else {
+            detailView.text = detail
+            detailView.visibility = android.view.View.VISIBLE
+        }
+        // Resultado do Reconectar: avisa quando o status assenta, ou
+        // após 15 s se continuar conectando.
+        if (reconnectPending) {
+            val outcome: String? = when {
+                status == "connected" ->
+                    "Muse conectado!"
+                status == "waiting" ->
+                    "Conectado ao servidor. Aguardando o Muse responder."
+                status == "disconnected" ->
+                    if (detail?.contains("expirada", ignoreCase = true) == true)
+                        "Chave expirada. Revogue o pareamento para gerar uma nova."
+                    else
+                        "Não foi possível conectar ao servidor. Verifique a internet e tente de novo."
+                System.currentTimeMillis() - reconnectStartedAt > 15_000 ->
+                    "Ainda conectando... verifique a internet e tente de novo."
+                else -> null
+            }
+            if (outcome != null) {
+                reconnectPending = false
+                android.widget.Toast.makeText(this, outcome, android.widget.Toast.LENGTH_LONG).show()
+            }
         }
         if (status == "connected" || status == "waiting" || status == "connecting") startDotPulse(dot)
         else stopDotPulse(dot)
@@ -526,7 +566,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.reconnectButton).setOnClickListener {
             stopService(Intent(this, RelayService::class.java))
             startForegroundService(Intent(this, RelayService::class.java))
-            findViewById<TextView>(R.id.relayLastCommand).text = "Reconectando ao Muse..."
+            // Resposta imediata ao toque (o texto "Reconectando..."
+            // na tela some em até 2 s, reescrito pelo poller): o
+            // resultado final chega num Toast quando o status assenta.
+            reconnectPending = true
+            reconnectStartedAt = System.currentTimeMillis()
+            android.widget.Toast.makeText(this, "Reconectando ao Muse...", android.widget.Toast.LENGTH_SHORT).show()
         }
         // ID de monitoramento (não é segredo): aparece na aba Início
         // com botão de copiar, para o monitoramento de reconexão.
