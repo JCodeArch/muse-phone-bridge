@@ -567,6 +567,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
+    </LinearLayout>
 
     <!-- Comemoração aleatória quando uma tarefa termina: o mascote
          do Muse solta fogos, dança, pula de alegria ou gira. -->
