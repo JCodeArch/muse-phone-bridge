@@ -67,7 +67,11 @@ Muse faz o resto.
   fazer em cada pedido: pedir permissão antes de acessar pastas, conferir
   espaço livre no Drive antes de subir arquivos grandes e conferir nome e
   tamanho no Drive depois de cada upload.
-- **Notificação** toda vez que o Muse se conecta ao relay.
+- **Notificação** toda vez que o Muse se conecta ao relay, e quando um
+  upload ao Drive termina ou falha.
+- **Comemoração aleatória** quando uma tarefa termina (upload ao Drive
+  ou envio ao Muse): o mascote do Muse solta fogos, dança, pula de
+  alegria ou gira, com confetes, por pouco mais de 2 segundos.
 - **Funcionamento em segundo plano**, com serviço em primeiro plano, para
   continuar respondendo mesmo com o app fechado.
 - **Código de pareamento** completo na tela, com botão para copiar a chave e
