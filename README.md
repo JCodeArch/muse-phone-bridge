@@ -58,8 +58,9 @@ Muse faz o resto.
   (1 hora, 6 horas, 1 dia, 7 dias, 30 dias ou sem expiração) e acompanha a contagem
   regressiva. O countdown começa na primeira conexão do Muse e, quando expira,
   o acesso é cortado sozinho.
-- **Conexão ao Google Drive** na aba Drive, com retorno claro: "Conectando...",
-  "Conectado como ..." ou a falha com o código do erro.
+- **Histórico de atividades** na aba Início: as 5 atividades mais recentes
+  (conexões, comandos recebidos, uploads, Drive e pareamento), com data e
+  hora, e o histórico completo (últimas 100) num toque, com opção de limpar.
 - **Notificação** toda vez que o Muse se conecta ao relay.
 - **Funcionamento em segundo plano**, com serviço em primeiro plano, para
   continuar respondendo mesmo com o app fechado.
