@@ -96,6 +96,14 @@ class RelayService : Service() {
         )
     }
 
+    /** Pede uma comemoração na tela: a MainActivity lê essa flag
+     *  no próximo ciclo e mostra uma animação aleatória do mascote. */
+    private fun triggerCelebration() {
+        getSharedPreferences("relay_state", MODE_PRIVATE).edit()
+            .putBoolean("celebrate", true)
+            .apply()
+    }
+
     /** Progresso da ação em andamento, lido pela tela a cada 2 s. */
     private fun setActionProgress(label: String, pct: Int) {
         getSharedPreferences("relay_state", MODE_PRIVATE).edit()
@@ -333,6 +341,7 @@ class RelayService : Service() {
         }
         clearActionProgress()
         ActivityLog.log(this, "Arquivo enviado ao Muse: ${file.name}.")
+        triggerCelebration()
         sendBlobJson(org.json.JSONObject().apply {
             put("cmd", "send-done")
             put("name", file.name)
@@ -401,6 +410,7 @@ class RelayService : Service() {
             clearActionProgress()
             ActivityLog.log(this, "Upload concluído: ${file.name}.")
             notifyUpload("Upload concluído", "${file.name} foi enviado ao Drive.")
+            triggerCelebration()
             setStatus("connected", "Upload concluído: ${file.name}")
         } catch (e: Exception) {
             clearActionProgress()

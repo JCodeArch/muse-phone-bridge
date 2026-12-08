@@ -85,7 +85,71 @@ class MainActivity : AppCompatActivity() {
             progressLabel.visibility = android.view.View.GONE
             progressBar.visibility = android.view.View.GONE
         }
+        // O RelayService pede uma comemoração quando uma tarefa
+        // termina (upload ao Drive ou envio ao Muse).
+        if (prefs.getBoolean("celebrate", false)) {
+            prefs.edit().remove("celebrate").apply()
+            showCelebration()
+        }
         refreshKeyExpiry()
+    }
+
+    /** Comemoração aleatória quando uma tarefa termina: o mascote do
+     *  Muse solta fogos, dança, pula de alegria ou gira, com confetes.
+     *  Dura pouco mais de 2 segundos e some sozinha. */
+    private fun showCelebration() {
+        val overlay = findViewById<android.widget.FrameLayout>(R.id.celebrationOverlay)
+            ?: return
+        val mascot = findViewById<android.widget.ImageView>(R.id.celebrationMascot)
+            ?: return
+        val confetti = findViewById<CelebrationView>(R.id.celebrationConfetti)
+            ?: return
+        mascot.clearAnimation()
+        mascot.rotation = 0f
+        mascot.translationY = 0f
+        mascot.scaleX = 1f
+        mascot.scaleY = 1f
+        overlay.visibility = android.view.View.VISIBLE
+        val animator = android.animation.AnimatorSet()
+        when (listOf("fogos", "danca", "pulo", "giro").random()) {
+            "fogos" -> {
+                confetti.burst()
+                animator.playTogether(
+                    android.animation.ObjectAnimator.ofFloat(mascot, "scaleX", 0.5f, 1.15f, 1f),
+                    android.animation.ObjectAnimator.ofFloat(mascot, "scaleY", 0.5f, 1.15f, 1f)
+                )
+            }
+            "danca" -> {
+                confetti.rain()
+                animator.playTogether(
+                    android.animation.ObjectAnimator.ofFloat(
+                        mascot, "rotation", 0f, -18f, 18f, -18f, 18f, 0f
+                    ),
+                    android.animation.ObjectAnimator.ofFloat(
+                        mascot, "translationY", 0f, -30f, 0f, -30f, 0f
+                    )
+                )
+            }
+            "pulo" -> {
+                confetti.burst()
+                animator.playTogether(
+                    android.animation.ObjectAnimator.ofFloat(
+                        mascot, "translationY", 0f, -110f, 0f, -80f, 0f, -50f, 0f
+                    )
+                )
+            }
+            else -> { // giro
+                confetti.rain()
+                animator.playTogether(
+                    android.animation.ObjectAnimator.ofFloat(mascot, "rotation", 0f, 720f)
+                )
+            }
+        }
+        animator.duration = 1800
+        animator.start()
+        statusHandler.postDelayed(
+            { overlay.visibility = android.view.View.GONE }, 2400
+        )
     }
 
     private fun refreshHistory() {
