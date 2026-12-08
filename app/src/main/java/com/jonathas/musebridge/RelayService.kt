@@ -255,7 +255,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 1)
+                put("version", 2)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -431,6 +431,9 @@ class RelayService : Service() {
         "exists" -> "verificar arquivo"
         "send" -> "enviar arquivo ao Muse"
         "upload_to_drive" -> "enviar arquivo ao Drive"
+        "mkdir" -> "criar pasta"
+        "move" -> "mover/renomear"
+        "delete" -> "apagar"
         else -> "comando $action"
     }
 
@@ -453,8 +456,22 @@ class RelayService : Service() {
                 val cmd = org.json.JSONObject(json)
                 val action = cmd.optString("cmd")
                 val path = cmd.optString("path")
-                ActivityLog.log(this, "Comando recebido: ${commandLabel(action)} ($path).")
+                val display = if (action == "move") {
+                    "${cmd.optString("src")} -> ${cmd.optString("dest")}"
+                } else {
+                    path
+                }
+                ActivityLog.log(this, "Comando recebido: ${commandLabel(action)} ($display).")
                 if (action == "send") {
+                    if (BridgeCommandExecutor.safeFile(path) == null) {
+                        ActivityLog.log(this, "Comando recusado: caminho fora do armazenamento ($path).")
+                        sendBlobJson(org.json.JSONObject().apply {
+                            put("cmd", "send-error")
+                            put("path", path)
+                            put("error", "path_not_allowed")
+                        })
+                        return@Thread
+                    }
                     getSharedPreferences("relay_state", MODE_PRIVATE).edit()
                         .putString("last_command", "send $path")
                         .putLong("updated_at", System.currentTimeMillis())
@@ -463,6 +480,15 @@ class RelayService : Service() {
                     return@Thread
                 }
                 if (action == "upload_to_drive") {
+                    if (BridgeCommandExecutor.safeFile(path) == null) {
+                        ActivityLog.log(this, "Comando recusado: caminho fora do armazenamento ($path).")
+                        sendBlobJson(org.json.JSONObject().apply {
+                            put("cmd", "upload-error")
+                            put("path", path)
+                            put("error", "path_not_allowed")
+                        })
+                        return@Thread
+                    }
                     val driveFolderId = cmd.optString("drive_folder_id")
                     getSharedPreferences("relay_state", MODE_PRIVATE).edit()
                         .putString("last_command", "upload_to_drive $path")
@@ -476,6 +502,23 @@ class RelayService : Service() {
                 when (action) {
                     "count" -> result.put("count", executor.count(path))
                     "exists" -> result.put("exists", executor.exists(path))
+                    "mkdir" -> {
+                        val r = executor.mkdir(path)
+                        result.put("ok", r.ok)
+                        if (!r.ok) result.put("error", r.error)
+                    }
+                    "move" -> {
+                        val r = executor.move(cmd.optString("src"), cmd.optString("dest"))
+                        result.put("ok", r.ok)
+                        if (!r.ok) result.put("error", r.error)
+                        result.put("src", cmd.optString("src"))
+                        result.put("dest", cmd.optString("dest"))
+                    }
+                    "delete" -> {
+                        val r = executor.delete(path)
+                        result.put("ok", r.ok)
+                        if (!r.ok) result.put("error", r.error)
+                    }
                     "list" -> {
                         val files = executor.list(path)
                         val arr = org.json.JSONArray()
