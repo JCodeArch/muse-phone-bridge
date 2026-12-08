@@ -523,6 +523,14 @@ class MainActivity : AppCompatActivity() {
             startForegroundService(Intent(this, RelayService::class.java))
             findViewById<TextView>(R.id.relayLastCommand).text = "Reconectando ao Muse..."
         }
+        // ID de monitoramento (não é segredo): aparece na aba Início
+        // com botão de copiar, para o monitoramento de reconexão.
+        findViewById<TextView>(R.id.watchIdText).text = WatchId.get(this)
+        findViewById<Button>(R.id.copyWatchIdButton).setOnClickListener {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Muse Bridge watch id", WatchId.get(this)))
+            android.widget.Toast.makeText(this, "ID de monitoramento copiado.", android.widget.Toast.LENGTH_SHORT).show()
+        }
         findViewById<ImageButton>(R.id.eyeButton).setOnClickListener {
             keyVisible = !keyVisible
             showKey(masked = !keyVisible)

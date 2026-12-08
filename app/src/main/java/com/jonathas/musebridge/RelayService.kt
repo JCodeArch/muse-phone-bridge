@@ -218,7 +218,8 @@ class RelayService : Service() {
                     ActivityLog.log(this, "Muse desconectou.")
                 }
                 updateConnectionStatus()
-            }
+            },
+            watchId = WatchId.get(this)
         )
         relayClient = client
         client.connect()
@@ -343,7 +344,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 5)
+                put("version", 6)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -359,6 +360,9 @@ class RelayService : Service() {
                 put("battery_pct", battery)
                 put("free_bytes", storage.availableBytes)
                 put("total_bytes", storage.totalBytes)
+                // ID de monitoramento (não é segredo): só identifica
+                // este aparelho na consulta de presença do relay.
+                put("watch_id", WatchId.get(this))
             })
             ActivityLog.log(this, "Instruções enviadas ao Muse.")
         } catch (e: Exception) {

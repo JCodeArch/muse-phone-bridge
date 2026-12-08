@@ -23,7 +23,11 @@ class RelayClient(
     private val deviceId: String,
     private val onBlob: (String) -> Unit,
     private val onStatus: (String) -> Unit,
-    private val onPeer: (Boolean) -> Unit = {}
+    private val onPeer: (Boolean) -> Unit = {},
+    // ID de monitoramento (não secreto): o Worker usa-o só para a
+    // consulta de presença (GET /presence/<watch_id>). O UUID tem
+    // só hexadecimais e hífens, então é seguro no JSON sem escape.
+    private val watchId: String = ""
 ) {
     private val client = OkHttpClient()
     private var socket: WebSocket? = null
@@ -35,7 +39,7 @@ class RelayClient(
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatus("connected")
-                webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId"}""")
+                webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId","watch_id":"$watchId"}""")
                 // Heartbeat every 25 s: keeps the relay room awake and
                 // re-registers this socket if the relay restarted.
                 pingTimer = java.util.Timer().apply {
