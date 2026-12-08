@@ -255,7 +255,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 2)
+                put("version", 3)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -434,6 +434,7 @@ class RelayService : Service() {
         "mkdir" -> "criar pasta"
         "move" -> "mover/renomear"
         "delete" -> "apagar"
+        "search" -> "buscar arquivo"
         else -> "comando $action"
     }
 
@@ -521,6 +522,25 @@ class RelayService : Service() {
                     }
                     "list" -> {
                         val files = executor.list(path)
+                        // Paginação: 100 por vez, sempre na mesma ordem
+                        // de nome, para ler uma pasta inteira de qualquer
+                        // tamanho. offset 0 = do começo.
+                        val offset = cmd.optInt("offset", 0).coerceAtLeast(0)
+                        val page = files.drop(offset).take(100)
+                        val arr = org.json.JSONArray()
+                        for (f in page) {
+                            arr.put(org.json.JSONObject().apply {
+                                put("name", f.name)
+                                put("isFolder", f.isFolder)
+                                put("size", f.sizeBytes)
+                            })
+                        }
+                        result.put("files", arr)
+                        result.put("count", files.size)
+                        result.put("offset", offset)
+                    }
+                    "search" -> {
+                        val files = executor.search(path, cmd.optString("query"))
                         val arr = org.json.JSONArray()
                         for (f in files.take(100)) {
                             arr.put(org.json.JSONObject().apply {
@@ -531,6 +551,7 @@ class RelayService : Service() {
                         }
                         result.put("files", arr)
                         result.put("count", files.size)
+                        result.put("query", cmd.optString("query"))
                     }
                     else -> result.put("error", "unknown cmd: $action")
                 }

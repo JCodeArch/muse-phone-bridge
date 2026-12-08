@@ -16,6 +16,13 @@ import java.io.File
  * - mkdir(path)   -> create a directory (parents included).
  * - move(src, dest) -> move or rename a file or directory.
  * - delete(path)  -> delete a file or an EMPTY directory.
+ * - search(path, query) -> files in a directory whose name contains
+ *                    the query (case-insensitive), across the whole
+ *                    folder, not just the first 100.
+ *
+ * Listing is paginated: list(path, offset) returns 100 entries at a
+ * time, always in the same name order, so Muse can read a whole
+ * folder of any size by paging through it.
  *
  * SECURITY: every path is resolved to its canonical form and must
  * stay inside the user's shared storage (/storage/emulated/0).
@@ -68,6 +75,15 @@ class BridgeCommandExecutor(private val context: Context) {
     fun list(path: String): List<ListedFile> {
         val dir = safeFile(path) ?: return emptyList()
         return if (dir.isDirectory) anyDirectoryAccess.listFiles(dir) else emptyList()
+    }
+
+    /** Files whose name contains the query, across the whole folder.
+     *  The listing cap of 100 does not apply to what is searched,
+     *  only to how many matches come back at once. */
+    fun search(path: String, query: String): List<ListedFile> {
+        if (query.isBlank()) return emptyList()
+        val needle = query.lowercase()
+        return list(path).filter { it.name.lowercase().contains(needle) }
     }
 
     /** Returns the file Muse asked for, so Muse can upload it. */
