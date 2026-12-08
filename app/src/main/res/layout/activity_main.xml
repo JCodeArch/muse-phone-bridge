@@ -446,6 +446,56 @@
                     android:text="Conectar ao Google Drive"
                     android:textColor="#FFFFFF"
                     app:backgroundTint="#7E57C2" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="Uploads com dados móveis"
+                    android:textColor="#2D2338"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Permitir uploads com dados móveis"
+                        android:textColor="#2D2338"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/mobileDataSwitch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#2D2338"
+                        android:thumbTint="#7E57C2"
+                        android:trackTint="#D5CBE8" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Por padrão, os uploads ao Drive só acontecem no Wi-Fi, para não gastar seus dados móveis com arquivos pesados ou muitos arquivos de uma vez."
+                    android:textColor="#6E6480"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/driveNetworkText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Rede atual: verificando..."
+                    android:textColor="#6E6480"
+                    android:textSize="12sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
