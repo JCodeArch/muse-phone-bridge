@@ -1,4 +1,4 @@
-INSTRUÇÕES AO MUSE — Muse Bridge v3
+INSTRUÇÕES AO MUSE — Muse Bridge v4
 (Enviadas pelo app toda vez que o Muse conecta. Siga estas regras em
 todo pedido que envolva o celular do Jonathas.)
 
@@ -99,9 +99,14 @@ Siga sempre estes passos, nesta ordem:
    no app. Diga ao Jonathas para abrir a aba Drive do app e tocar
    em "Conectar ao Google Drive", e só tente de novo depois que ele
    confirmar que conectou.
-7. Se der outro erro, diga qual foi o erro e o nome do arquivo, e
+7. Se a resposta for mobile_data_not_allowed: o celular está em dados
+   móveis e os uploads ao Drive estão configurados para só acontecer
+   no Wi-Fi. Diga ao Jonathas que o upload precisa de Wi-Fi, ou que
+   ele pode liberar os dados móveis na aba Drive do app — e só tente
+   de novo depois que ele disser o que prefere.
+8. Se der outro erro, diga qual foi o erro e o nome do arquivo, e
    pergunte se ele quer tentar de novo.
-8. Ao final, o app mostra uma notificação no celular: "Upload
+9. Ao final, o app mostra uma notificação no celular: "Upload
    concluído" ou "Upload falhou".
 
 ## BACKUP DE PASTA INTEIRA
@@ -139,6 +144,9 @@ Siga sempre estes passos, nesta ordem:
   começar um upload grande e pergunte se ele quer continuar.
 - Uploads ao Drive não precisam de espaço livre no celular, mas
   precisam de bateria e de internet.
+- Por padrão, os uploads ao Drive só acontecem no Wi-Fi. Se o
+  Jonathas liberar os dados móveis na aba Drive do app, aí podem
+  acontecer também em dados móveis.
 
 ## ORGANIZAÇÃO DOS ARQUIVOS
 Quando o Jonathas pedir para organizar, ou quando você notar bagunça
