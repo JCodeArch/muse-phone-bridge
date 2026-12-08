@@ -13,7 +13,9 @@ explicitamente, como os jogos e as configurações do emulador Eden.
 - O app só fala com a sua própria sessão do Muse, autenticada com o token de
   pareamento. Nenhum outro celular, conta ou pessoa tem acesso.
 - Você pode revogar o pareamento a qualquer momento dentro do app, e o acesso
-  para na hora. Revogar gera um código novo e invalida o antigo.
+  para na hora. Revogar gera um código novo e invalida o antigo. Há um botão
+  "Revogar chave" na aba Chave (com confirmação) e a mesma opção no menu
+  hambúrguer.
 
 ## O que não é
 

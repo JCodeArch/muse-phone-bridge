@@ -5,6 +5,9 @@ All notable changes to Muse Phone Bridge.
 ## [Unreleased] — Fase 0 da assistência remota (2026-12-08)
 
 ### Added
+- Botão "Revogar chave" na aba Chave, com confirmação: revoga a chave atual
+  (o Muse perde o acesso na hora), gera uma nova e reinicia o serviço. A
+  mesma ação continua no menu hambúrguer ("Revogar pareamento").
 - Aviso de reconexão: o app gera um ID de monitoramento (watch_id,
   não secreto) e o mostra na aba Início com botão de copiar; o Worker
   responde `GET /presence/<watch_id>` com `{"online": true/false}`; e
