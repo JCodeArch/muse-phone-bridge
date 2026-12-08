@@ -66,7 +66,15 @@ Muse faz o resto.
   condições do aparelho (bateria e espaço livre), para o Muse saber o que
   fazer em cada pedido: pedir permissão antes de acessar pastas, conferir
   espaço livre no Drive antes de subir arquivos grandes e conferir nome e
-  tamanho no Drive depois de cada upload.
+  tamanho no Drive depois de cada upload. O Muse não anuncia que recebeu
+  as instruções, apenas responde que está tudo pronto.
+- **Gerenciar arquivos:** o Muse pode criar pastas (`mkdir`), mover e
+  renomear (`move`) e apagar arquivos ou pastas vazias (`delete`), sempre
+  dentro do armazenamento do celular. Por segurança, o app recusa
+  qualquer caminho fora dele (pastas do sistema, dados de outros apps,
+  `..`), nunca sobrescreve um destino existente e nunca apaga uma pasta
+  com conteúdo — e ações destrutivas só acontecem com a lista exata
+  aprovada pelo usuário no chat.
 - **Notificação** toda vez que o Muse se conecta ao relay, e quando um
   upload ao Drive termina ou falha.
 - **Comemoração aleatória** quando uma tarefa termina (upload ao Drive
