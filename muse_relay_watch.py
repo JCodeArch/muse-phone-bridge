@@ -55,7 +55,12 @@ def write_state(path, online):
 
 
 def check_online(watch_id):
-    req = urllib.request.Request(RELAY_BASE + watch_id, method="GET")
+    # User-Agent explícito: o proxy de saída desta VM barra o
+    # User-Agent padrão do urllib (403), mas aceita um UA qualquer.
+    req = urllib.request.Request(
+        RELAY_BASE + watch_id, method="GET",
+        headers={"User-Agent": "MuseBridgeWatch/1.0"},
+    )
     with urllib.request.urlopen(req, timeout=15) as r:
         if r.status != 200:
             return None
