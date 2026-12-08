@@ -18,14 +18,48 @@ import android.os.Looper
  * can show it: status = connected | connecting | disconnected,
  * detail = human text, last_command, updated_at (epoch ms).
  *
- * NOTE: commands travel as base64 JSON over TLS (wss) only for now —
- * the end-to-end encryption layer from docs/V3_IOT_CHANNEL.md is not
- * in yet. The room is the pairing token: only Muse holding that key
- * can reach this phone.
+ * Commands travel as E2E-encrypted envelopes (protocol v2,
+ * CryptoChannel: ECDH + AES-256-GCM + HMAC + anti-replay) over TLS
+ * (wss). The relay only sees opaque blobs. The room is the pairing
+ * token: only Muse holding that key can complete the key exchange
+ * and reach this phone.
  */
 class RelayService : Service() {
 
     private var relayClient: RelayClient? = null
+    // Canal E2E da conexão atual: chaves efêmeras por conexão, novas
+    // a cada connect(). Ver CryptoChannel.
+    private var crypto = CryptoChannel()
+    // Fila única de execução de comandos (V-F): um comando por vez,
+    // sem criar uma Thread nova por comando. Acks continuam fora
+    // daqui (onRelayBlob roda na thread do OkHttp), então um envio
+    // longo não trava o recebimento de acks.
+    private val commandExecutor =
+        java.util.concurrent.Executors.newSingleThreadExecutor()
+    // Rate limit (V-D): no máximo 20 comandos a cada 10 s. Acks não
+    // contam (são tratados antes, em onRelayBlob). Protege contra
+    // flood sem atrapalhar o uso normal: um upload em lote manda ~1
+    // comando por arquivo, cada um levando segundos.
+    private val commandTimes = ArrayDeque<Long>()
+
+    private fun rateLimited(): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(commandTimes) {
+            while (commandTimes.isNotEmpty() && now - commandTimes.first() > 10_000) {
+                commandTimes.removeFirst()
+            }
+            if (commandTimes.size >= 20) return true
+            commandTimes.addLast(now)
+            return false
+        }
+    }
+
+    /** Registra um evento de segurança no log de auditoria (V-E),
+     *  separado do histórico comum e à prova de adulteração. */
+    private fun audit(event: String, detail: String = "") {
+        SessionAuditLog.log(this, event, detail)
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var reconnectAttempt = 0
     // Chunk acknowledgements for file transfers (send command).
@@ -79,6 +113,11 @@ class RelayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onDestroy() {
+        commandExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
     private fun setStatus(status: String, detail: String) {
         getSharedPreferences("relay_state", MODE_PRIVATE).edit()
             .putString("status", status)
@@ -120,6 +159,7 @@ class RelayService : Service() {
     }
 
     private fun connect() {
+        crypto = CryptoChannel()
         if (PairingStore(this).isExpired()) {
             setStatus(
                 "disconnected",
@@ -167,7 +207,13 @@ class RelayService : Service() {
                     PairingStore(this).startCountdownIfNeeded()
                     ActivityLog.log(this, "Muse conectou.")
                     notifyConnection("O Muse conectou ao app.")
-                    sendMuseInstructions()
+                    // Troca de chaves E2E: o app manda sua chave pública
+                    // (com HMAC que prova posse do token). As instruções
+                    // só vão depois que o Muse responder com a dele e o
+                    // canal cifrado estiver pronto (ver onRelayBlob).
+                    sendPlainBlobJson(
+                        crypto.keyExchangeMessage(PairingStore(this).token())
+                    )
                 } else {
                     ActivityLog.log(this, "Muse desconectou.")
                 }
@@ -227,12 +273,54 @@ class RelayService : Service() {
     }
 
     private fun onRelayBlob(base64Data: String) {
-        // Acknowledgements for file chunks arrive as blobs too.
+        // Limite de blob: 1 MB decodificado (V-J). O base64 tem ~4/3
+        // do tamanho decodificado; 1.400.000 caracteres cobrem 1 MB.
+        if (base64Data.length > 1_400_000) {
+            audit("blob_oversize", "chars=${base64Data.length}")
+            ActivityLog.log(this, "Blob ignorado: maior que 1 MB.")
+            return
+        }
+        val envelope = try {
+            CryptoChannel.b64decode(base64Data)
+        } catch (_: Exception) {
+            audit("blob_bad_base64")
+            ActivityLog.log(this, "Blob ignorado: base64 inválido.")
+            return
+        }
+        // Troca de chaves: o único blob em texto. Qualquer outro blob
+        // em texto (protocolo antigo, sem E2E) é recusado — a Fase 0 é
+        // flag day: app e scripts mudam juntos para o protocolo v2.
+        val asText = String(envelope, Charsets.UTF_8)
         try {
-            val json = String(
-                android.util.Base64.decode(base64Data, android.util.Base64.URL_SAFE),
-                Charsets.UTF_8
-            )
+            val obj = org.json.JSONObject(asText)
+            if (obj.optString("type") == "key-exchange") {
+                if (crypto.completeKeyExchange(obj, PairingStore(this).token())) {
+                    audit("e2e_established")
+                    ActivityLog.log(this, "Canal criptografado estabelecido com o Muse.")
+                    sendMuseInstructions()
+                } else {
+                    audit("key_exchange_rejected", "hmac inválido")
+                    ActivityLog.log(
+                        this,
+                        "Troca de chaves recusada: HMAC inválido (peer sem o token)."
+                    )
+                }
+                return
+            }
+        } catch (_: Exception) { /* não é JSON em texto: tenta decifrar */ }
+        val inner = crypto.decrypt(envelope)
+        if (inner == null) {
+            audit("decrypt_failed")
+            ActivityLog.log(this, "Blob ignorado: falha na decifragem ou replay.")
+            return
+        }
+        onDecryptedCommand(inner)
+    }
+
+    /** Um comando já decifrado (JSON em texto). Acks de chunks de
+     *  arquivo chegam por aqui também. */
+    private fun onDecryptedCommand(json: String) {
+        try {
             val obj = org.json.JSONObject(json)
             if (obj.optString("cmd") == "ack") {
                 synchronized(ackLock) {
@@ -242,8 +330,8 @@ class RelayService : Service() {
                 }
                 return
             }
-        } catch (_: Exception) { /* not an ack: fall through to commands */ }
-        handleCommand(base64Data)
+        } catch (_: Exception) { /* não é ack: cai para os comandos */ }
+        handleCommand(json)
     }
 
     /** Quando o Muse conecta, o app envia as instruções de uso
@@ -255,7 +343,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 4)
+                put("version", 5)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -278,10 +366,25 @@ class RelayService : Service() {
         }
     }
 
+    /** Envia um JSON pelo canal E2E (envelope v2 cifrado). Se o canal
+     *  ainda não está pronto, a mensagem é descartada e registrada:
+     *  nada sai em texto depois do handshake. */
     private fun sendBlobJson(obj: org.json.JSONObject) {
-        val encoded = android.util.Base64.encodeToString(
-            obj.toString().toByteArray(Charsets.UTF_8),
-            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+        val envelope = crypto.encrypt(obj.toString())
+        if (envelope == null) {
+            audit("send_no_e2e")
+            ActivityLog.log(this, "Mensagem descartada: canal E2E não pronto.")
+            return
+        }
+        relayClient?.sendBlob(CryptoChannel.b64encode(envelope))
+    }
+
+    /** Envia um JSON em texto, sem cifrar. Só para a troca de chaves:
+     *  antes dela não há chave com que cifrar, e o conteúdo (chave
+     *  pública + HMAC) é público por natureza. */
+    private fun sendPlainBlobJson(obj: org.json.JSONObject) {
+        val encoded = CryptoChannel.b64encode(
+            obj.toString().toByteArray(Charsets.UTF_8)
         )
         relayClient?.sendBlob(encoded)
     }
@@ -461,8 +564,8 @@ class RelayService : Service() {
         else -> "comando $action"
     }
 
-    private fun handleCommand(base64Data: String) {
-        Thread {
+    private fun handleCommand(plaintextJson: String) {
+        commandExecutor.execute {
             if (PairingStore(this).isExpired()) {
                 relayClient?.disconnect()
                 ActivityLog.log(this, "Chave expirada. Acesso cortado.")
@@ -470,16 +573,21 @@ class RelayService : Service() {
                     "disconnected",
                     "Chave expirada. Revogue o pareamento para gerar uma nova."
                 )
-                return@Thread
+                return@execute
             }
             try {
-                val json = String(
-                    android.util.Base64.decode(base64Data, android.util.Base64.URL_SAFE),
-                    Charsets.UTF_8
-                )
-                val cmd = org.json.JSONObject(json)
+                val cmd = org.json.JSONObject(plaintextJson)
                 val action = cmd.optString("cmd")
                 val path = cmd.optString("path")
+                if (rateLimited()) {
+                    audit("rate_limited", action)
+                    ActivityLog.log(this, "Comando recusado: muitos comandos seguidos ($action).")
+                    sendBlobJson(org.json.JSONObject().apply {
+                        put("cmd", action)
+                        put("error", "rate_limited")
+                    })
+                    return@execute
+                }
                 val display = if (action == "move") {
                     "${cmd.optString("src")} -> ${cmd.optString("dest")}"
                 } else {
@@ -494,14 +602,14 @@ class RelayService : Service() {
                             put("path", path)
                             put("error", "path_not_allowed")
                         })
-                        return@Thread
+                        return@execute
                     }
                     getSharedPreferences("relay_state", MODE_PRIVATE).edit()
                         .putString("last_command", "send $path")
                         .putLong("updated_at", System.currentTimeMillis())
                         .apply()
                     sendFile(path)
-                    return@Thread
+                    return@execute
                 }
                 if (action == "upload_to_drive") {
                     if (BridgeCommandExecutor.safeFile(path) == null) {
@@ -511,7 +619,7 @@ class RelayService : Service() {
                             put("path", path)
                             put("error", "path_not_allowed")
                         })
-                        return@Thread
+                        return@execute
                     }
                     val driveFolderId = cmd.optString("drive_folder_id")
                     getSharedPreferences("relay_state", MODE_PRIVATE).edit()
@@ -519,7 +627,7 @@ class RelayService : Service() {
                         .putLong("updated_at", System.currentTimeMillis())
                         .apply()
                     uploadToDrive(path, driveFolderId)
-                    return@Thread
+                    return@execute
                 }
                 val executor = BridgeCommandExecutor(this)
                 val result = org.json.JSONObject()
@@ -580,11 +688,7 @@ class RelayService : Service() {
                 }
                 result.put("cmd", action)
                 result.put("path", path)
-                val encoded = android.util.Base64.encodeToString(
-                    result.toString().toByteArray(Charsets.UTF_8),
-                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
-                )
-                relayClient?.sendBlob(encoded)
+                sendBlobJson(result)
                 getSharedPreferences("relay_state", MODE_PRIVATE).edit()
                     .putString("last_command", "$action $path")
                     .putLong("updated_at", System.currentTimeMillis())
@@ -592,6 +696,6 @@ class RelayService : Service() {
             } catch (e: Exception) {
                 setStatus("connected", "Erro no comando: ${e.message}")
             }
-        }.start()
+        }
     }
 }

@@ -10,8 +10,11 @@ import okio.ByteString
 /**
  * V3 relay client (phone side). Connects out over WSS to the relay,
  * says hello with its device_id, and forwards opaque blobs to/from
- * Muse. The payloads are end-to-end encrypted before they reach
- * this class — the relay and this transport never see plaintext.
+ * Muse. The payloads are end-to-end encrypted by CryptoChannel
+ * (protocol v2: ECDH + AES-256-GCM + HMAC + anti-replay) before they
+ * reach this class — the relay and this transport never see
+ * plaintext, except the key-exchange blob, which carries only a
+ * public key and an HMAC.
  *
  * The relay URL must be wss:// (TLS). Plain ws:// is refused here.
  */
