@@ -88,6 +88,33 @@ class MainActivity : AppCompatActivity() {
         refreshKeyExpiry()
     }
 
+    private fun refreshHistory() {
+        val text = findViewById<TextView>(R.id.historyText) ?: return
+        val entries = ActivityLog.entries(this)
+        text.text = if (entries.isEmpty()) "Nenhuma atividade ainda."
+        else entries.take(5).joinToString("\n")
+    }
+
+    private fun showFullHistory() {
+        val entries = ActivityLog.entries(this)
+        val textView = TextView(this).apply {
+            text = if (entries.isEmpty()) "Nenhuma atividade ainda."
+            else entries.joinToString("\n")
+            textSize = 13f
+            setPadding(48, 24, 48, 24)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(textView) }
+        AlertDialog.Builder(this)
+            .setTitle("Histórico de atividades")
+            .setView(scroll)
+            .setPositiveButton("Fechar", null)
+            .setNeutralButton("Limpar histórico") { _, _ ->
+                ActivityLog.clear(this)
+                refreshHistory()
+            }
+            .show()
+    }
+
     // Durações da validade da chave, na mesma ordem das opções do Spinner.
     private val expiryDurationsMs = listOf(
         0L, 3_600_000L, 21_600_000L, 86_400_000L, 604_800_000L, 2_592_000_000L
@@ -145,6 +172,9 @@ class MainActivity : AppCompatActivity() {
                 position: Int, id: Long
             ) {
                 pairingStore.setExpiry(expiryDurationsMs[position])
+                ActivityLog.log(
+                    this, "Validade da chave: ${expiryLabel(expiryDurationsMs[position])}."
+                )
                 refreshKeyExpiry()
             }
 
@@ -239,6 +269,7 @@ class MainActivity : AppCompatActivity() {
                 .getSignedInAccountFromIntent(result.data)
             val account = task.getResult(com.google.android.gms.common.api.ApiException::class.java)
             DriveAccount.rememberEmail(this, account?.email)
+            ActivityLog.log(this, "Google Drive conectado (${account?.email ?: ""}).")
             refreshDriveSection()
             android.widget.Toast.makeText(
                 this, "Google Drive conectado.", android.widget.Toast.LENGTH_SHORT
@@ -331,6 +362,7 @@ class MainActivity : AppCompatActivity() {
                 "O que o Muse pode fazer" -> showWhatMuseCanDo()
                 "Revogar pareamento" -> {
                     pairingStore.revoke()
+                    ActivityLog.log(this, "Pareamento revogado. Nova chave gerada.")
                     keyVisible = false
                     showKey(masked = true)
                     findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
@@ -379,11 +411,16 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.driveConnectButton).setOnClickListener {
             if (DriveAccount.signedInAccount(this) != null) {
                 DriveAccount.signOut(this)
+                ActivityLog.log(this, "Google Drive desconectado.")
                 refreshDriveSection()
             } else {
                 setDriveBusy(true)
                 driveSignIn.launch(DriveAccount.signInIntent(this))
             }
+        }
+
+        findViewById<Button>(R.id.historyAllButton).setOnClickListener {
+            showFullHistory()
         }
         showSection(0)
         refreshDriveSection()

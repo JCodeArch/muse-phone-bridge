@@ -41,6 +41,7 @@ class RelayService : Service() {
         override fun run() {
             if (PairingStore(this@RelayService).isExpired()) {
                 relayClient?.disconnect()
+                ActivityLog.log(this@RelayService, "Chave expirada. Acesso cortado.")
                 setStatus(
                     "disconnected",
                     "Chave expirada. Revogue o pareamento para gerar uma nova."
@@ -130,9 +131,19 @@ class RelayService : Service() {
                     status == "connected" -> {
                         reconnectAttempt = 0
                         serverConnected = true
+                        if (!wasServerConnected) {
+                            ActivityLog.log(this, "Conectado ao servidor.")
+                        }
+                        wasServerConnected = true
                         updateConnectionStatus()
                     }
                     status.startsWith("disconnected") || status == "closed" -> {
+                        if (wasServerConnected) {
+                            ActivityLog.log(
+                                this, "Conexão com o servidor perdida. Tentando reconectar..."
+                            )
+                        }
+                        wasServerConnected = false
                         serverConnected = false
                         museOnline = false
                         updateConnectionStatus()
@@ -146,7 +157,10 @@ class RelayService : Service() {
                 if (online) {
                     // O countdown da chave começa na primeira conexão do Muse.
                     PairingStore(this).startCountdownIfNeeded()
+                    ActivityLog.log(this, "Muse conectou.")
                     notifyConnection("O Muse conectou ao app.")
+                } else {
+                    ActivityLog.log(this, "Muse desconectou.")
                 }
                 updateConnectionStatus()
             }
@@ -157,6 +171,7 @@ class RelayService : Service() {
 
     private var serverConnected = false
     private var museOnline = false
+    private var wasServerConnected = false
 
     /** O status só diz "Conectado ao Muse" quando o Muse está mesmo
      *  na sala; conectado só ao servidor, mostra "Aguardando o Muse...". */
@@ -269,6 +284,7 @@ class RelayService : Service() {
             synchronized(ackLock) { ackLock.wait(2000) }
         }
         clearActionProgress()
+        ActivityLog.log(this, "Arquivo enviado ao Muse: ${file.name}.")
         sendBlobJson(org.json.JSONObject().apply {
             put("cmd", "send-done")
             put("name", file.name)
@@ -284,6 +300,7 @@ class RelayService : Service() {
     private fun uploadToDrive(path: String, driveFolderId: String) {
         val file = java.io.File(path)
         if (!file.isFile) {
+            ActivityLog.log(this, "Upload recusado: arquivo não encontrado ($path).")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
                 put("path", path)
@@ -293,6 +310,7 @@ class RelayService : Service() {
         }
         val drive = DriveAccount.driveService(this)
         if (drive == null) {
+            ActivityLog.log(this, "Upload recusado: Drive não conectado.")
             setStatus("connected", "Drive não conectado: conecte no menu do app.")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
@@ -301,6 +319,7 @@ class RelayService : Service() {
             })
             return
         }
+        ActivityLog.log(this, "Upload iniciado: ${file.name} (${file.length()} bytes).")
         sendBlobJson(org.json.JSONObject().apply {
             put("cmd", "upload-start")
             put("name", file.name)
@@ -332,9 +351,11 @@ class RelayService : Service() {
                 put("drive_file_id", driveFileId)
             })
             clearActionProgress()
+            ActivityLog.log(this, "Upload concluído: ${file.name}.")
             setStatus("connected", "Upload concluído: ${file.name}")
         } catch (e: Exception) {
             clearActionProgress()
+            ActivityLog.log(this, "Upload falhou: ${file.name} (${e.message}).")
             setStatus("connected", "Erro no upload: ${e.message}")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
@@ -344,10 +365,20 @@ class RelayService : Service() {
         }
     }
 
+    private fun commandLabel(action: String): String = when (action) {
+        "count" -> "contar arquivos"
+        "list" -> "listar arquivos"
+        "exists" -> "verificar arquivo"
+        "send" -> "enviar arquivo ao Muse"
+        "upload_to_drive" -> "enviar arquivo ao Drive"
+        else -> "comando $action"
+    }
+
     private fun handleCommand(base64Data: String) {
         Thread {
             if (PairingStore(this).isExpired()) {
                 relayClient?.disconnect()
+                ActivityLog.log(this, "Chave expirada. Acesso cortado.")
                 setStatus(
                     "disconnected",
                     "Chave expirada. Revogue o pareamento para gerar uma nova."
@@ -362,6 +393,7 @@ class RelayService : Service() {
                 val cmd = org.json.JSONObject(json)
                 val action = cmd.optString("cmd")
                 val path = cmd.optString("path")
+                ActivityLog.log(this, "Comando recebido: ${commandLabel(action)} ($path).")
                 if (action == "send") {
                     getSharedPreferences("relay_state", MODE_PRIVATE).edit()
                         .putString("last_command", "send $path")
