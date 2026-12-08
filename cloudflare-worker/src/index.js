@@ -4,6 +4,14 @@
 // It never reads file names, paths or contents, and never stores
 // files. No card is needed on Cloudflare's free tier.
 //
+// Security: a room accepts at most ONE "muse" peer at a time. A
+// second hello with role "muse" is rejected (V-G): without this, a
+// second muse would overwrite the first in the role map and start
+// receiving its replies. Note the stale-socket caveat: if the first
+// muse's socket died without a clean close, the room still holds it
+// until the close is delivered; a legitimate reconnect may be
+// rejected once and should retry (the Muse scripts already do).
+//
 // Deploy: wrangler deploy   (or connect the repo in the dashboard)
 
 export class RelayRoom {
@@ -39,6 +47,14 @@ export class RelayRoom {
     try { msg = JSON.parse(raw); } catch { ws.close(1008, "bad json"); return; }
     if (msg.type === "hello") {
       if (msg.role !== "muse" && msg.role !== "phone") { ws.close(1008, "bad hello"); return; }
+      // One "muse" per room (V-G): a second muse would overwrite the
+      // first in the role map and hijack its replies. The same socket
+      // re-saying hello (heartbeat re-register) is fine.
+      if (msg.role === "muse" && this.sockets.has("muse") && this.sockets.get("muse") !== ws) {
+        ws.send(JSON.stringify({ type: "error", error: "muse already connected" }));
+        ws.close(1008, "muse already connected");
+        return;
+      }
       ws.serializeAttachment({ role: msg.role });
       this.sockets.set(msg.role, ws);
       ws.send(JSON.stringify({ type: "hello-ok" }));
