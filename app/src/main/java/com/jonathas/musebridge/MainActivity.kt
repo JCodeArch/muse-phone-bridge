@@ -173,7 +173,8 @@ class MainActivity : AppCompatActivity() {
             ) {
                 pairingStore.setExpiry(expiryDurationsMs[position])
                 ActivityLog.log(
-                    this, "Validade da chave: ${expiryLabel(expiryDurationsMs[position])}."
+                    this@MainActivity,
+                    "Validade da chave: ${expiryLabel(expiryDurationsMs[position])}."
                 )
                 refreshKeyExpiry()
             }
