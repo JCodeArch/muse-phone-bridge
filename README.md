@@ -61,6 +61,12 @@ Muse faz o resto.
 - **Histórico de atividades** na aba Início: as 5 atividades mais recentes
   (conexões, comandos recebidos, uploads, Drive e pareamento), com data e
   hora, e o histórico completo (últimas 100) num toque, com opção de limpar.
+- **Instruções ao Muse:** toda vez que o Muse conecta, o app envia as
+  instruções de uso (em `app/src/main/assets/muse_instructions.txt`) e as
+  condições do aparelho (bateria e espaço livre), para o Muse saber o que
+  fazer em cada pedido: pedir permissão antes de acessar pastas, conferir
+  espaço livre no Drive antes de subir arquivos grandes e conferir nome e
+  tamanho no Drive depois de cada upload.
 - **Notificação** toda vez que o Muse se conecta ao relay.
 - **Funcionamento em segundo plano**, com serviço em primeiro plano, para
   continuar respondendo mesmo com o app fechado.
