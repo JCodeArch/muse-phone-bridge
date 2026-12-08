@@ -5,6 +5,10 @@ All notable changes to Muse Phone Bridge.
 ## [Unreleased] — Fase 0 da assistência remota (2026-12-08)
 
 ### Added
+- Resposta ao Reconectar: o app mostra o motivo do status na tela
+  (detalhe, ex. "Chave expirada"), responde na hora ao toque
+  ("Reconectando...") e avisa o resultado num Toast quando a conexão
+  assenta — conectado ao servidor, Muse conectado ou o motivo da falha.
 - Botão "Revogar chave" na aba Chave, com confirmação: revoga a chave atual
   (o Muse perde o acesso na hora), gera uma nova e reinicia o serviço. A
   mesma ação continua no menu hambúrguer ("Revogar pareamento").

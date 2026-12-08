@@ -59,8 +59,12 @@ Muse faz o resto.
 
 - **Status da conexão com o Muse** visível na tela: só mostra "Conectado ao Muse"
   quando o Muse está mesmo conectado; conectado só ao servidor, mostra
-  "Aguardando o Muse...". Inclui o último comando recebido, a barra de
-  progresso da ação em andamento e botão para reconectar.
+  "Aguardando o Muse...". Abaixo do status aparece o motivo (detalhe), por
+  exemplo "Chave expirada" ou "Conexão com o servidor perdida". Inclui o
+  último comando recebido, a barra de progresso da ação em andamento e botão
+  para reconectar — ao tocar em Reconectar, o app responde na hora
+  ("Reconectando...") e avisa o resultado quando a conexão assenta
+  (conectado ao servidor, Muse conectado, ou o motivo da falha).
 - **ID de monitoramento** na aba Início, com botão de copiar: um código
   que só diz se o celular está online, para o aviso de reconexão. Não é
   segredo e não dá acesso a nada.
