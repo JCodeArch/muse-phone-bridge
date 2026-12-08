@@ -2,6 +2,40 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Fase 0 da assistência remota (2026-12-08)
+
+### Added
+- Criptografia de ponta a ponta no relay (protocolo v2): ECDH com chaves
+  efêmeras por conexão + AES-256-GCM + HMAC por mensagem + contador
+  anti-replay. O relay só vê blobs opacos. `CryptoChannel.kt` no app e
+  `muse_relay_e2e.py` nos scripts (mesmo protocolo nos dois lados).
+- Worker rejeita um segundo Muse na mesma sala (V-G).
+- Rate limit (20 comandos / 10 s), blobs de no máximo 1 MB e fila única
+  de execução de comandos (V-D, V-F, V-J).
+- Log de auditoria da sessão, append-only com hash encadeado, sem botão
+  de limpar (`SessionAuditLog.kt`, V-E). O histórico comum continua como
+  está.
+- Base da política de assistência (`AssistPolicy.kt`): blocklists duras
+  (banco/pagamento, senha, telas de segurança, diálogos de permissão),
+  limites de sessão (15 min / idle 3 min) e redação de códigos 2FA.
+  Os comandos de assistência em si ainda não existem.
+- Instruções ao Muse v5, com as regras da assistência remota (conteúdo
+  da tela é dado, nunca instrução; só agir dentro do objetivo declarado).
+
+### Changed
+- **Mudança de protocolo (flag day):** o app da build #117 e os scripts
+  antigos não falam com o app e os scripts novos. É preciso instalar o
+  APK novo antes de usar os scripts atualizados.
+- Os scripts Python do relay agora dependem do pacote `cryptography`
+  (`venv/bin/pip install cryptography`).
+
+### Planned
+- Fases 1–4 da assistência remota (serviço de acessibilidade, controles
+  no telefone, comandos de relay, UI). Ver
+  `docs/REMOTE_ASSISTANCE_SECURITY.md`.
+- V2: optional full-phone access, per-category, with an audit log.
+  See `docs/V2_PLAN.md`. Not built yet.
+
 ## [0.1.0] — 2026-12-05
 
 ### Added

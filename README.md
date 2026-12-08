@@ -17,8 +17,11 @@ explicitamente, como os jogos e as configurações do emulador Eden.
 
 ## O que não é
 
-- Não é uma ferramenta de controle remoto, nem um meio de acessar o celular de
-  outra pessoa.
+- Não é um meio de acessar o celular de outra pessoa.
+- A assistência remota (o Muse ler a tela e tocar nela para ajudar)
+  está em preparação e ainda não está ativa: quando existir, só vai
+  funcionar numa sessão iniciada por você no celular, com travas de
+  segurança. Veja `docs/REMOTE_ASSISTANCE_SECURITY.md`.
 - Não faz varredura de arquivos em segundo plano e não acessa contatos,
   mensagens, localização ou câmera. Só arquivos, só das pastas que você liberou.
 
@@ -32,9 +35,11 @@ explicitamente, como os jogos e as configurações do emulador Eden.
    seletor de pastas do Android.
 3. **Canal seguro (V3):** o app abre uma conexão de saída via WebSocket seguro
    (`wss://`, TLS) com o relay no Cloudflare Workers
-   (`muse-bridge-relay.jonathas-js.workers.dev`). O relay só repassa mensagens
-   entre o Muse e o seu celular — ele não lê o conteúdo — e cada aparelho tem
-   seu próprio canal, identificado pelo token de pareamento.
+   (`muse-bridge-relay.jonathas-js.workers.dev`). As mensagens são criptografadas
+   de ponta a ponta (protocolo v2: ECDH + AES-256-GCM + HMAC por mensagem +
+   contador anti-replay), então o relay só repassa blobs opacos — ele não lê o
+   conteúdo. Cada aparelho tem seu próprio canal, identificado pelo token de
+   pareamento, e a sala aceita no máximo um Muse por vez.
 4. **Comandos:** o Muse pede ao app para contar arquivos, listar um diretório,
    verificar se um arquivo existe, enviar um arquivo (`count`, `list`,
    `exists`, `send`) ou enviar um arquivo direto ao Drive (`upload_to_drive`).
@@ -81,7 +86,14 @@ Muse faz o resto.
   pasta inteira, sem o limite de 100.
 - **Só Wi-Fi por padrão:** os uploads ao Drive só acontecem no Wi-Fi,
   para não gastar os dados móveis. Na aba Drive há uma opção para
-  permitir uploads com dados móveis quando o usuário quiser.
+  permitir uploads com dados móveis quando o usuário quiser. A futura
+  sessão de assistência remota segue a mesma regra.
+- **Rate limit e limite de tamanho:** o app aceita no máximo 20 comandos
+  a cada 10 segundos e recusa blobs maiores que 1 MB.
+- **Log de auditoria:** além do histórico comum (que pode ser limpo), o
+  app guarda um log de segurança separado, append-only com hash
+  encadeado, que registra trocas de chaves, recusas e falhas — apagar
+  uma entrada quebra a cadeia e o app detecta.
 - **Notificação** toda vez que o Muse se conecta ao relay, e quando um
   upload ao Drive termina ou falha.
 - **Comemoração aleatória** quando uma tarefa termina (upload ao Drive
@@ -113,6 +125,8 @@ siga o `docs/SETUP.md` para parear e liberar o acesso.
 - `docs/SETUP.md` — como compilar, instalar e parear
 - `docs/MUSE_CONNECTOR.md` — como o Muse fala com o celular pareado
 - `docs/V3_IOT_CHANNEL.md` — o canal criptografado Muse ↔ Bridge (V3)
+- `docs/REMOTE_ASSISTANCE_SECURITY.md` — análise de segurança e plano da
+  assistência remota (em preparação; Fase 0 concluída)
 - `docs/V2_PLAN.md` — plano de acesso completo ao celular (V2, não construído)
 - `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`
 
@@ -125,6 +139,11 @@ siga o `docs/SETUP.md` para parear e liberar o acesso.
   - `FolderGrantStore.kt` — pastas liberadas pelo usuário
   - `BridgeCommandExecutor.kt` — comandos `count`, `list`, `exists`
   - `RelayClient.kt` — cliente WebSocket seguro (só aceita `wss://`)
+  - `CryptoChannel.kt` — criptografia de ponta a ponta (ECDH + AES-256-GCM
+    + HMAC + anti-replay, protocolo v2)
+  - `SessionAuditLog.kt` — log de auditoria append-only com hash encadeado
+  - `AssistPolicy.kt` — blocklists duras e limites da assistência remota
+    (base pronta; os comandos de assistência ainda não existem)
   - `RelayService.kt` — serviço em primeiro plano: mantém o relay, responde
     comandos e envia arquivos em partes
   - `AnyDirectoryAccess.kt` — permissão de acesso a todos os arquivos
@@ -134,11 +153,23 @@ siga o `docs/SETUP.md` para parear e liberar o acesso.
 ## Segurança
 
 - Conexão **somente com o token**: só quem tem o token entra no canal do aparelho.
-- Transporte com **TLS** (`wss://`); o relay nunca lê o conteúdo das mensagens.
+- Transporte com **TLS** (`wss://`); **criptografia de ponta a ponta**
+  (protocolo v2: ECDH com chaves efêmeras por conexão + AES-256-GCM +
+  HMAC por mensagem + contador anti-replay), então o relay nunca lê o
+  conteúdo das mensagens. O token autentica a troca de chaves, mas nunca
+  vira chave de cifra (ele aparece na URL do WSS e o relay o vê).
 - Comandos permitidos apenas dentro dos diretórios liberados; `..` é rejeitado.
-- **Atenção:** a camada de criptografia de ponta a ponta (AES-256-GCM) descrita
-  em `docs/V3_IOT_CHANNEL.md` ainda não está implementada — hoje os comandos
-  viajam como JSON em base64 sobre TLS. É o próximo passo de segurança.
+- A sala do relay aceita no máximo um Muse por vez; um segundo Muse é rejeitado.
+- Rate limit (20 comandos / 10 s), blobs de no máximo 1 MB, comandos
+  executados numa fila única, e log de auditoria à prova de adulteração.
+- **Atenção:** a criptografia v2 é uma mudança de protocolo (flag day):
+  o app da build #117 e os scripts antigos não falam com o app e os
+  scripts novos. É preciso instalar o APK novo antes de usar os scripts
+  atualizados.
+- As blocklists duras da assistência remota (banco/pagamento, senha,
+  telas de segurança, diálogos de permissão do sistema) já estão no
+  código (`AssistPolicy.kt`), mas os comandos de assistência ainda não
+  existem — a função em si não está ativa.
 
 ## Status
 
