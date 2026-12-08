@@ -362,7 +362,9 @@ class RelayService : Service() {
                 put("total_bytes", storage.totalBytes)
                 // ID de monitoramento (não é segredo): só identifica
                 // este aparelho na consulta de presença do relay.
-                put("watch_id", WatchId.get(this))
+                // (Dentro do apply, `this` é o JSONObject; o contexto
+                // do serviço é `this@RelayService`.)
+                put("watch_id", WatchId.get(this@RelayService))
             })
             ActivityLog.log(this, "Instruções enviadas ao Muse.")
         } catch (e: Exception) {
