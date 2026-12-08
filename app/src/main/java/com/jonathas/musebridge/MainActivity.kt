@@ -438,19 +438,7 @@ class MainActivity : AppCompatActivity() {
         menu.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "O que o Muse pode fazer" -> showWhatMuseCanDo()
-                "Revogar pareamento" -> {
-                    pairingStore.revoke()
-                    ActivityLog.log(this, "Pareamento revogado. Nova chave gerada.")
-                    keyVisible = false
-                    showKey(masked = true)
-                    findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
-                        .setSelection(0, false)
-                    refreshKeyExpiry()
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Pareamento revogado. Um novo código foi gerado."
-                    stopService(Intent(this, RelayService::class.java))
-                    startForegroundService(Intent(this, RelayService::class.java))
-                }
+                "Revogar pareamento" -> revokePairing()
                 "Sobre o app" -> AlertDialog.Builder(this)
                     .setTitle("Muse Bridge")
                     .setMessage(
@@ -463,6 +451,23 @@ class MainActivity : AppCompatActivity() {
             true
         }
         menu.show()
+    }
+
+    /** Revoga a chave atual e gera uma nova na próxima leitura: o
+     *  Muse perde o acesso até o usuário compartilhar a nova chave.
+     *  Reinicia o serviço para a conexão antiga cair de imediato. */
+    private fun revokePairing() {
+        pairingStore.revoke()
+        ActivityLog.log(this, "Pareamento revogado. Nova chave gerada.")
+        keyVisible = false
+        showKey(masked = true)
+        findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
+            .setSelection(0, false)
+        refreshKeyExpiry()
+        findViewById<TextView>(R.id.statusText).text =
+            "Pareamento revogado. Um novo código foi gerado."
+        stopService(Intent(this, RelayService::class.java))
+        startForegroundService(Intent(this, RelayService::class.java))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -542,6 +547,23 @@ class MainActivity : AppCompatActivity() {
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Muse Bridge key", pairingStore.token()))
             findViewById<TextView>(R.id.statusText).text = "Chave copiada. Cole no chat com o Muse."
+        }
+        // Botão de revogar na aba Chave: pede confirmação, porque a
+        // chave atual morre na hora e o Muse perde o acesso até a
+        // nova chave ser compartilhada. (O mesmo comando existe no
+        // menu hambúrguer, sem confirmação.)
+        findViewById<Button>(R.id.revokeKeyButton).setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Revogar chave de pareamento?")
+                .setMessage(
+                    "A chave atual deixa de valer na hora e o Muse " +
+                    "perde o acesso ao celular. Uma nova chave é gerada " +
+                    "e você precisa compartilhá-la no chat para o Muse " +
+                    "conectar de novo."
+                )
+                .setPositiveButton("Revogar") { _, _ -> revokePairing() }
+                .setNegativeButton("Cancelar", null)
+                .show()
         }
         // QR code with the pairing link, so Muse can pair by scanning.
         try {
