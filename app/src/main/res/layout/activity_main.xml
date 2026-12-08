@@ -3,13 +3,17 @@
      de navegação com botões embaixo (Início, Chave, Arquivos, Drive).
      Paleta roxo claro: fundo lavanda #EDE7F6, cartões brancos com texto
      escuro explícito, roxo #7E57C2 como cor de ação, texto dos botões branco. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#EDE7F6"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:background="#EDE7F6">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -563,4 +567,44 @@
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
-</LinearLayout>
+
+    <!-- Comemoração aleatória quando uma tarefa termina: o mascote
+         do Muse solta fogos, dança, pula de alegria ou gira. -->
+    <FrameLayout
+        android:id="@+id/celebrationOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#B3EDE7F6"
+        android:clickable="true"
+        android:visibility="gone">
+
+        <com.jonathas.musebridge.CelebrationView
+            android:id="@+id/celebrationConfetti"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/celebrationMascot"
+                android:layout_width="120dp"
+                android:layout_height="120dp"
+                android:contentDescription="Mascote do Muse comemorando"
+                android:src="@mipmap/ic_launcher" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="Tarefa concluída!"
+                android:textColor="#2D2338"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
+</FrameLayout>
