@@ -79,6 +79,9 @@ Muse faz o resto.
   100 por vez, sempre na mesma ordem), então o Muse lê pastas de
   qualquer tamanho até o fim; e `search` busca um arquivo pelo nome na
   pasta inteira, sem o limite de 100.
+- **Só Wi-Fi por padrão:** os uploads ao Drive só acontecem no Wi-Fi,
+  para não gastar os dados móveis. Na aba Drive há uma opção para
+  permitir uploads com dados móveis quando o usuário quiser.
 - **Notificação** toda vez que o Muse se conecta ao relay, e quando um
   upload ao Drive termina ou falha.
 - **Comemoração aleatória** quando uma tarefa termina (upload ao Drive
