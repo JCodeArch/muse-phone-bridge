@@ -322,6 +322,18 @@
                     android:textColor="#FFFFFF"
                     app:backgroundTint="#7E57C2" />
 
+                <Button
+                    android:id="@+id/revokeKeyButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:drawableStart="@drawable/ic_refresh"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#B3261E"
+                    android:text="Revogar chave"
+                    android:textColor="#B3261E"
+                    app:backgroundTint="#FFFFFF" />
+
                 <ImageView
                     android:id="@+id/qrCodeImage"
                     android:layout_width="150dp"
