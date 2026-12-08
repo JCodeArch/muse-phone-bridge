@@ -75,6 +75,10 @@ Muse faz o resto.
   `..`), nunca sobrescreve um destino existente e nunca apaga uma pasta
   com conteúdo — e ações destrutivas só acontecem com a lista exata
   aprovada pelo usuário no chat.
+- **Ler tudo de uma vez:** a listagem é paginada (`list` com `offset`,
+  100 por vez, sempre na mesma ordem), então o Muse lê pastas de
+  qualquer tamanho até o fim; e `search` busca um arquivo pelo nome na
+  pasta inteira, sem o limite de 100.
 - **Notificação** toda vez que o Muse se conecta ao relay, e quando um
   upload ao Drive termina ou falha.
 - **Comemoração aleatória** quando uma tarefa termina (upload ao Drive
