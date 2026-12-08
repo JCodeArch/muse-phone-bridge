@@ -159,6 +159,7 @@ class RelayService : Service() {
                     PairingStore(this).startCountdownIfNeeded()
                     ActivityLog.log(this, "Muse conectou.")
                     notifyConnection("O Muse conectou ao app.")
+                    sendMuseInstructions()
                 } else {
                     ActivityLog.log(this, "Muse desconectou.")
                 }
@@ -235,6 +236,38 @@ class RelayService : Service() {
             }
         } catch (_: Exception) { /* not an ack: fall through to commands */ }
         handleCommand(base64Data)
+    }
+
+    /** Quando o Muse conecta, o app envia as instruções de uso
+     *  (capacidades, regras e procedimentos) e as condições do
+     *  aparelho, para o Muse saber o que fazer em cada pedido. */
+    private fun sendMuseInstructions() {
+        try {
+            val text = assets.open("muse_instructions.txt")
+                .bufferedReader().readText()
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "muse-instructions")
+                put("version", 1)
+                put("text", text)
+            })
+            val battery = (getSystemService(BATTERY_SERVICE)
+                as android.os.BatteryManager)
+                .getIntProperty(
+                    android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY
+                )
+            val storage = android.os.StatFs(
+                android.os.Environment.getDataDirectory().absolutePath
+            )
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "device-info")
+                put("battery_pct", battery)
+                put("free_bytes", storage.availableBytes)
+                put("total_bytes", storage.totalBytes)
+            })
+            ActivityLog.log(this, "Instruções enviadas ao Muse.")
+        } catch (e: Exception) {
+            ActivityLog.log(this, "Falha ao enviar instruções: ${e.message}.")
+        }
     }
 
     private fun sendBlobJson(obj: org.json.JSONObject) {
