@@ -12,22 +12,104 @@
 // until the close is delivered; a legitimate reconnect may be
 // rejected once and should retry (the Muse scripts already do).
 //
+// Presence (reconnect notification): the phone also sends a
+// non-secret watch_id in its hello. The token room keeps a presence
+// record for that watch_id in a second Durable Object instance of
+// the same class (id "watch:<watch_id>"), updated on phone hello /
+// heartbeat ping / socket close. Anyone can ask
+// GET /presence/<watch_id> and get {"online": true/false} — the
+// answer is just a boolean, it grants no access and reveals nothing
+// else. The watch_id never reveals the pairing token: the token
+// room and the watch room are different Durable Object ids.
+//
 // Deploy: wrangler deploy   (or connect the repo in the dashboard)
 
+const PRESENCE_MAX_AGE_MS = 120_000; // stale record flips to offline
+const WATCH_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
+
+function validWatchId(v) {
+  return typeof v === "string" && WATCH_ID_RE.test(v);
+}
+
 export class RelayRoom {
-  constructor(state) {
+  constructor(state, env) {
     this.state = state;
+    this.env = env;
     this.sockets = new Map(); // role -> WebSocket
+    this.watchId = null;
     // After hibernation the DO instance is recreated but its sockets
     // survive: restore the role map from the persisted attachments,
     // otherwise a peer that connected earlier looks "offline".
+    // The phone's watch_id is restored the same way, so presence
+    // updates keep working after a restart.
     for (const ws of this.state.getWebSockets()) {
-      const role = ws.deserializeAttachment()?.role;
-      if (role) this.sockets.set(role, ws);
+      const att = ws.deserializeAttachment();
+      if (att?.role) {
+        this.sockets.set(att.role, ws);
+        if (att.role === "phone" && validWatchId(att.watchId)) {
+          this.watchId = att.watchId;
+        }
+      }
+    }
+  }
+
+  // Presence record for this room's phone, kept in a separate
+  // Durable Object instance of the same class ("watch:<watch_id>").
+  // The record lives in that instance's storage, so it survives
+  // hibernation of this room too.
+  presenceStub() {
+    if (!this.watchId || !this.env) return null;
+    return this.env.RELAY_ROOM.get(
+      this.env.RELAY_ROOM.idFromName("watch:" + this.watchId)
+    );
+  }
+
+  // Fire-and-forget: a failed presence write must never break the
+  // relay itself. Called on phone hello / ping / close.
+  updatePresence(online) {
+    const stub = this.presenceStub();
+    if (!stub) return;
+    const p = stub.fetch(new Request("http://internal/internal/presence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ online }),
+    })).catch(() => {});
+    if (this.state.waitUntil) {
+      try { this.state.waitUntil(p); } catch { /* ignore */ }
     }
   }
 
   async fetch(request) {
+    const url = new URL(request.url);
+    // Internal presence write, issued by a token room via stub.fetch
+    // (never routed from the public fetch below, so no outside
+    // caller can reach it).
+    if (url.pathname === "/internal/presence" && request.method === "POST") {
+      let body = {};
+      try { body = await request.json(); } catch {
+        return new Response("bad json", { status: 400 });
+      }
+      await this.state.storage.put("presence", {
+        online: body.online === true,
+        updated_at: Date.now(),
+      });
+      return new Response("ok");
+    }
+    // Presence read: GET /presence/<watch_id> on this instance
+    // returns {"online": true/false}. A record is only "online"
+    // while fresh: if the phone died without a clean close, the
+    // record ages out on its own (the phone pings every 25 s).
+    if (url.pathname.startsWith("/presence/")) {
+      const rec = (await this.state.storage.get("presence")) || {
+        online: false,
+        updated_at: 0,
+      };
+      const fresh = rec.online === true &&
+        (Date.now() - (rec.updated_at || 0) < PRESENCE_MAX_AGE_MS);
+      return new Response(JSON.stringify({ online: fresh }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.state.acceptWebSocket(server);
@@ -55,18 +137,31 @@ export class RelayRoom {
         ws.close(1008, "muse already connected");
         return;
       }
-      ws.serializeAttachment({ role: msg.role });
+      // The phone sends a non-secret watch_id (a random UUID) so its
+      // presence can be checked without the pairing token. Missing
+      // (older app) just means no presence record for this phone.
+      const watchId = msg.role === "phone" && validWatchId(msg.watch_id)
+        ? msg.watch_id
+        : null;
+      if (msg.role === "phone" && watchId) this.watchId = watchId;
+      ws.serializeAttachment({ role: msg.role, watchId });
       this.sockets.set(msg.role, ws);
       ws.send(JSON.stringify({ type: "hello-ok" }));
       if (msg.role === "muse") this.sendTo("phone", { type: "peer-online" });
-      if (msg.role === "phone" && this.sockets.has("muse")) {
-        ws.send(JSON.stringify({ type: "peer-online" }));
+      if (msg.role === "phone") {
+        if (this.sockets.has("muse")) {
+          ws.send(JSON.stringify({ type: "peer-online" }));
+        }
+        this.updatePresence(true);
       }
       return;
     }
     if (msg.type === "ping") {
       const role = ws.deserializeAttachment()?.role;
       if (role) this.sockets.set(role, ws);
+      // Heartbeat refreshes the presence record, so a phone that is
+      // alive never looks stale.
+      if (role === "phone") this.updatePresence(true);
       ws.send(JSON.stringify({ type: "pong" })); return;
     }
     if (msg.type === "blob") {
@@ -86,6 +181,7 @@ export class RelayRoom {
     if (role && this.sockets.get(role) === ws) {
       this.sockets.delete(role);
       if (role === "muse") this.sendTo("phone", { type: "peer-offline" });
+      if (role === "phone") this.updatePresence(false);
     }
   }
 }
@@ -93,6 +189,25 @@ export class RelayRoom {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Presence check: GET /presence/<watch_id> -> {"online": bool}.
+    // No authentication: the answer is just a boolean and the
+    // watch_id grants no access. It is routed to the watch room for
+    // that id, never to a token room.
+    if (url.pathname.startsWith("/presence/")) {
+      const watchId = decodeURIComponent(
+        url.pathname.slice("/presence/".length)
+      ).split("/")[0];
+      if (!validWatchId(watchId)) {
+        return new Response(JSON.stringify({ error: "bad watch_id" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const room = env.RELAY_ROOM.get(
+        env.RELAY_ROOM.idFromName("watch:" + watchId)
+      );
+      return room.fetch(request);
+    }
     const deviceId = url.searchParams.get("device_id");
     if (!deviceId) return new Response("muse-bridge-relay ok\n");
     const id = env.RELAY_ROOM.idFromName(deviceId);
