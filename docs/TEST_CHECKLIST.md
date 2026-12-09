@@ -59,6 +59,14 @@ Legenda: ✅ passou · ❌ falhou · ⚠️ intermitente · ⏳ pendente
 - [ ] O canal fica estável por 3 conexões seguidas (sem timeout no handshake)
 - [ ] Comandos respondem em menos de 5 s cada
 - [ ] O app continua em segundo plano (background) sem perder a conexão
+- [ ] App em segundo plano por 5 min com a tela bloqueada: presença
+      continua online e um `count` responde (WakeLock + isenção de
+      bateria + reinício ao fechar nos Recentes)
+- [ ] Cartão "Conexão em segundo plano" na aba Início mostra
+      "Protegido contra economia de bateria: sim" depois de tocar em
+      "Manter sempre ativo" e confirmar no diálogo do sistema
+- [ ] Arrastar o app dos Recentes reinicia o serviço sozinho: a
+      conexão volta em ~1 s, sem reabrir o app
 
 ## Resultados — build #132 (2026-12-08)
 
