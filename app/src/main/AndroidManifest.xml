@@ -41,6 +41,21 @@
             android:name=".RelayService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Assistência remota (Frente A, Fase 1): AccessibilityService
+             que lê a tela e executa gestos sob demanda, só durante uma
+             sessão iniciada com toque físico no aparelho. Vinculado
+             pelo sistema; exported=false. -->
+        <service
+            android:name=".MuseAssistService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/assist_service_config" />
+        </service>
         <!-- Reinício do RelayService quando o app é arrastado dos
              Recentes: o onTaskRemoved agenda um alarme que dispara
              este receiver, que religa o serviço. -->
