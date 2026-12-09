@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.ImageButton
@@ -178,6 +179,70 @@ class MainActivity : AppCompatActivity() {
             "Rede atual: ${currentNetworkLabel()}"
         refreshBackgroundCard()
         refreshKeyExpiry()
+        refreshAssistSection()
+    }
+
+    /** Aba Ajuda: status do serviço de acessibilidade, tempo restante
+     *  da sessão e resumo da última sessão. O estado em memória do
+     *  AssistSession vale mais que o espelho em SharedPreferences
+     *  "assist_state" (que pode ficar desatualizado se o processo
+     *  morrer no meio da sessão); as prefs só guardam o resumo da
+     *  última sessão encerrada. */
+    private fun isAssistServiceEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        // A lista vem separada por ":" e cada entrada é o nome do
+        // componente, ex.: com.jonathas.musebridge/.MuseAssistService
+        return enabled.split(":").any {
+            it == "com.jonathas.musebridge/.MuseAssistService"
+        }
+    }
+
+    private fun refreshAssistSection() {
+        val serviceOn = isAssistServiceEnabled()
+        val dot = findViewById<TextView>(R.id.assistServiceDot)
+        dot.setTextColor(
+            android.graphics.Color.parseColor(if (serviceOn) "#1E9E4A" else "#D32F2F")
+        )
+        findViewById<TextView>(R.id.assistServiceStatus).text =
+            if (serviceOn) "Serviço de acessibilidade: ativo"
+            else "Serviço de acessibilidade: inativo"
+        findViewById<TextView>(R.id.assistServiceHint).text =
+            if (serviceOn) "O serviço está ativo. O Muse só lê a tela e toca nela durante uma sessão que você iniciar aqui — nunca sozinho."
+            else "Sem o serviço ativo, o Muse não consegue ver a tela nem tocar nela. Siga o guia abaixo para ativar (só precisa fazer uma vez)."
+        val active = AssistSession.isActive
+        val remainingMs = AssistSession.remainingMs()
+        val sessionRunning = active && remainingMs > 0
+        findViewById<android.widget.EditText>(R.id.assistGoalInput).isEnabled = !sessionRunning
+        findViewById<Button>(R.id.assistStartButton).visibility =
+            if (sessionRunning) android.view.View.GONE else android.view.View.VISIBLE
+        findViewById<Button>(R.id.assistStopButton).visibility =
+            if (sessionRunning) android.view.View.VISIBLE else android.view.View.GONE
+        val remainingView = findViewById<TextView>(R.id.assistRemainingText)
+        val goalView = findViewById<TextView>(R.id.assistSessionGoal)
+        if (sessionRunning) {
+            val totalSeconds = remainingMs / 1000
+            val minutes = totalSeconds / 60
+            val seconds = totalSeconds % 60
+            remainingView.text = "Tempo restante: ${minutes}min ${seconds}s"
+            remainingView.visibility = android.view.View.VISIBLE
+            val goal = AssistSession.goal
+            if (goal.isNullOrBlank()) {
+                goalView.visibility = android.view.View.GONE
+            } else {
+                goalView.text = "Objetivo: $goal"
+                goalView.visibility = android.view.View.VISIBLE
+            }
+        } else {
+            remainingView.visibility = android.view.View.GONE
+            goalView.visibility = android.view.View.GONE
+        }
+        val prefs = getSharedPreferences("assist_state", MODE_PRIVATE)
+        val summary = prefs.getString("last_summary", null)
+        findViewById<TextView>(R.id.assistLastSummary).text =
+            if (summary.isNullOrBlank()) "Nenhuma sessão de ajuda ainda."
+            else summary
     }
 
     /** Cartão de segundo plano: mostra se o app está isento da
@@ -439,6 +504,13 @@ class MainActivity : AppCompatActivity() {
                 "• Enviar um arquivo ao Drive — o Muse indica o arquivo de " +
                 "origem e a pasta de destino, e o app faz o upload direto " +
                 "para o Drive (precisa conectar o Google Drive no menu)\n\n" +
+                "Ajuda na tela (aba Ajuda): o Muse pode ler a tela e tocar " +
+                "nela, mas só durante uma sessão que você inicia no celular, " +
+                "tocando em \"Iniciar ajuda do Muse\". A sessão dura 15 " +
+                "minutos e você pode parar a qualquer momento. O Muse nunca " +
+                "mexe em banco, senha ou pagamento, nunca envia mensagem em " +
+                "seu nome, e antes de tocar em qualquer lugar mostra um " +
+                "indicador (um círculo com um ponto) onde vai clicar.\n\n" +
                 "A chave de pareamento pode ter validade: na aba Chave você " +
                 "escolhe por quanto tempo o Muse pode acessar (1 hora, 1 dia, " +
                 "7 dias, 30 dias ou sem expiração), e vê a contagem regressiva. " +
@@ -504,13 +576,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSection(index: Int) {
         val sections = listOf(
-            R.id.sectionStatus, R.id.sectionKey, R.id.sectionFiles, R.id.sectionDrive
+            R.id.sectionStatus, R.id.sectionKey, R.id.sectionFiles, R.id.sectionDrive,
+            R.id.sectionHelp
         )
         val tabs = listOf(
             Pair(R.id.tabStatusIcon, R.id.tabStatusLabel),
             Pair(R.id.tabKeyIcon, R.id.tabKeyLabel),
             Pair(R.id.tabFilesIcon, R.id.tabFilesLabel),
-            Pair(R.id.tabDriveIcon, R.id.tabDriveLabel)
+            Pair(R.id.tabDriveIcon, R.id.tabDriveLabel),
+            Pair(R.id.tabHelpIcon, R.id.tabHelpLabel)
         )
         sections.forEachIndexed { i, id ->
             val view = findViewById<android.view.View>(id)
@@ -568,6 +642,9 @@ class MainActivity : AppCompatActivity() {
      *  Muse perde o acesso até o usuário compartilhar a nova chave.
      *  Reinicia o serviço para a conexão antiga cair de imediato. */
     private fun revokePairing() {
+        // Revogar mata o acesso remoto: uma sessão de ajuda em curso
+        // termina junto, para ninguém continuar controlando a tela.
+        AssistSession.end("pairing_revoked")
         pairingStore.revoke()
         ActivityLog.log(this, "Pareamento revogado. Nova chave gerada.")
         keyVisible = false
@@ -602,6 +679,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<android.view.View>(R.id.tabKey).setOnClickListener { showSection(1); bounceTab(R.id.tabKeyIcon) }
         findViewById<android.view.View>(R.id.tabFiles).setOnClickListener { showSection(2); bounceTab(R.id.tabFilesIcon) }
         findViewById<android.view.View>(R.id.tabDrive).setOnClickListener { showSection(3); bounceTab(R.id.tabDriveIcon) }
+        findViewById<android.view.View>(R.id.tabHelp).setOnClickListener { showSection(4); bounceTab(R.id.tabHelpIcon) }
         findViewById<Button>(R.id.driveConnectButton).setOnClickListener {
             if (DriveAccount.signedInAccount(this) != null) {
                 DriveAccount.signOut(this)
@@ -651,6 +729,67 @@ class MainActivity : AppCompatActivity() {
             reconnectPending = true
             reconnectStartedAt = System.currentTimeMillis()
             android.widget.Toast.makeText(this, "Reconectando ao Muse...", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        // Aba Ajuda: atalhos para as telas do sistema que ativam o
+        // serviço de acessibilidade. O app não pode ativar sozinho;
+        // só abre a tela certa e o usuário liga lá.
+        findViewById<Button>(R.id.openAppSettingsButton).setOnClickListener {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            intent.data = Uri.parse("package:$packageName")
+            startActivity(intent)
+        }
+        findViewById<Button>(R.id.openAccessibilityButton).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        // Iniciar ajuda: só começa com o toque físico aqui no celular,
+        // com um objetivo escrito, e só se o serviço de acessibilidade
+        // estiver ativo. AssistSession é da Frente A; se a assinatura
+        // diferir quando ela pousar, conferir aqui.
+        findViewById<Button>(R.id.assistStartButton).setOnClickListener {
+            val goal = findViewById<android.widget.EditText>(R.id.assistGoalInput)
+                .text.toString().trim()
+            if (goal.isEmpty()) {
+                android.widget.Toast.makeText(
+                    this, "Descreva o objetivo da sessão primeiro.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            }
+            if (!isAssistServiceEnabled()) {
+                android.widget.Toast.makeText(
+                    this, "O serviço de acessibilidade está inativo. Siga o guia de ativação acima primeiro.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                return@setOnClickListener
+            }
+            when (val result = AssistSession.start(this, goal)) {
+                is AssistSession.StartResult.Started ->
+                    android.widget.Toast.makeText(
+                        this, "Ajuda do Muse iniciada. Você pode parar a qualquer momento.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                is AssistSession.StartResult.Failed ->
+                    android.widget.Toast.makeText(
+                        this, when (result.reason) {
+                            "session_already_active" -> "Já há uma sessão de ajuda ativa."
+                            "cooldown" -> "Aguarde um pouco antes de iniciar outra sessão."
+                            "empty_goal" -> "Descreva o objetivo da sessão primeiro."
+                            "network_not_allowed" -> "A sessão precisa de Wi-Fi (ou libere os dados móveis na aba Drive)."
+                            "key_expired" -> "Chave expirada. Revogue o pareamento para gerar uma nova."
+                            "assist_service_not_enabled" -> "O serviço de acessibilidade está inativo. Siga o guia de ativação acima primeiro."
+                            else -> "Não foi possível iniciar a ajuda (${result.reason})."
+                        },
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+            }
+            refreshAssistSection()
+        }
+        findViewById<Button>(R.id.assistStopButton).setOnClickListener {
+            AssistSession.end("user_stop")
+            android.widget.Toast.makeText(
+                this, "Ajuda do Muse encerrada.", android.widget.Toast.LENGTH_SHORT
+            ).show()
+            refreshAssistSection()
         }
         // ID de monitoramento (não é segredo): aparece na aba Início
         // com botão de copiar, para o monitoramento de reconexão.
@@ -713,6 +852,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshFolders()
         refreshRelayStatus()
+        refreshAssistSection()
         statusHandler.post(statusPoller)
     }
 

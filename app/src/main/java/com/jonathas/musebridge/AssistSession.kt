@@ -1,0 +1,421 @@
+package com.jonathas.musebridge
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Estado da sessão de assistência remota (Frente A, Fase 1).
+ *
+ * Uma sessão por vez, e SÓ começa com toque físico no aparelho: o
+ * start() é chamado pela UI do app (botão "Iniciar ajuda do Muse") e
+ * NUNCA por comando vindo do relay. Sem objetivo declarado não há
+ * sessão (goal vazio é recusado).
+ *
+ * Autenticação dos comandos (P1, espelho do que a Frente C faz no
+ * script Python):
+ *
+ *   session_id = 128 bits aleatórios, em hex (32 caracteres).
+ *   session_key = HMAC-SHA256(authKey(token),
+ *                 ("assist-session-v1" + session_id_hex).encode())
+ *   onde authKey(token) = SHA-256("muse-bridge-auth-v1" || token)
+ *   (CryptoChannel.authKey). O token é a raiz de autenticação e
+ *   nunca vira chave de cifra; a session_key só existe na memória
+ *   durante a sessão e é zerada no fim.
+ *
+ *   Cada comando de assistência carrega `session_id`, `seq`
+ *   (contador monotônico) e `hmac`, com:
+ *     hmac = HMAC-SHA256(session_key, seq_be8 || canonical_json)
+ *   em base64url sem padding, onde seq_be8 são os 8 bytes big-endian
+ *   do seq e canonical_json é o JSON do comando SEM o campo "hmac",
+ *   com as chaves ordenadas, separadores "," e ":", sem espaços,
+ *   strings em UTF-8 cru (sem \uXXXX) e números inteiros em decimal
+ *   — ou seja, o equivalente exato de
+ *   json.dumps(cmd_sem_hmac, sort_keys=True, separators=(",", ":"),
+ *   ensure_ascii=False) no Python. O HMAC é verificado ANTES do seq,
+ *   para um seq forjado não conseguir travar o contador (mesma regra
+ *   do envelope E2E v2).
+ *
+ * Fim automático: expiração (15 min), idle (3 min sem comando
+ * validado), tela bloqueada/apagada, serviço de acessibilidade
+ * desativado, chave expirada, pareamento revogado, cooldown de 60 s
+ * entre sessões. O estado vive em memória e tem um espelho em
+ * SharedPreferences "assist_state" para a UI ler (active, session_id,
+ * goal, started_at, expires_at, actions). O espelho é só um espelho:
+ * depois que o processo morre ele pode ficar desatualizado; a UI deve
+ * preferir AssistSession.isActive quando estiver no mesmo processo.
+ */
+object AssistSession {
+
+    /** Resultado da validação de um comando de assistência. */
+    sealed class Validation {
+        object Ok : Validation()
+        data class Err(val code: String, val detail: String = "") : Validation()
+    }
+
+    /** Observador de mudanças de estado (RelayService e
+     *  MuseAssistService registram um cada). Chamado de forma
+     *  síncrona, na thread de quem chamou start()/end(). */
+    interface Listener {
+        fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long)
+        fun onSessionEnded(reason: String)
+    }
+
+    /** Resultado do start() chamado pela UI. */
+    sealed class StartResult {
+        data class Started(val sessionId: String, val expiresInMs: Long) : StartResult()
+        data class Failed(val reason: String) : StartResult()
+    }
+
+    private const val PREFS = "assist_state"
+    private const val DOMAIN = "assist-session-v1"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listeners = mutableSetOf<Listener>()
+
+    private var appContext: Context? = null
+    private var active = false
+    private var sessionIdHex = ""
+    private var sessionKey: ByteArray = ByteArray(0)
+    private var goalText = ""
+    private var startedAtMs = 0L
+    private var expiresAtMs = 0L
+    private var lastSeq = 0L
+    private var actionCount = 0
+    /** Último comando validado (para o idle timeout). */
+    private var lastActionAtMs = 0L
+    /** Última ação executada (para o rate limit de 1 ação/2 s). */
+    private var lastActionExecutedAtMs = 0L
+    private var lastEndAtMs = 0L
+    private var screenOffReceiver: BroadcastReceiver? = null
+
+    private val expiryRunnable = Runnable { end("expired") }
+    private val idleRunnable = Runnable { end("idle") }
+
+    fun addListener(l: Listener) {
+        synchronized(this) { listeners.add(l) }
+    }
+
+    fun removeListener(l: Listener) {
+        synchronized(this) { listeners.remove(l) }
+    }
+
+    val isActive: Boolean
+        @Synchronized get() = active
+
+    val sessionId: String?
+        @Synchronized get() = if (active) sessionIdHex else null
+
+    val goal: String?
+        @Synchronized get() = if (active) goalText else null
+
+    @Synchronized
+    fun remainingMs(): Long =
+        if (active) (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
+
+    /**
+     * Inicia a sessão. SÓ pode ser chamado pela UI do app (toque
+     * físico no aparelho) — nunca por comando de relay. Recusa se já
+     * houver sessão ativa, se estiver no cooldown, se o goal estiver
+     * vazio, se a rede não permitir sessão (mesma regra dos uploads,
+     * AssistPolicy.isSessionNetworkAllowed), se a chave expirou ou se
+     * o serviço de acessibilidade não estiver ativo (sem ele a sessão
+     * não consegue fazer nada; a UI orienta a ativação e o usuário
+     * tenta de novo).
+     */
+    @Synchronized
+    private fun startLocked(context: Context, goal: String): StartResult {
+        val now = System.currentTimeMillis()
+        if (active) return StartResult.Failed("session_already_active")
+        if (now - lastEndAtMs < AssistPolicy.COOLDOWN_BETWEEN_SESSIONS_MS) {
+            return StartResult.Failed("cooldown")
+        }
+        if (goal.isBlank()) return StartResult.Failed("empty_goal")
+        val appCtx = context.applicationContext
+        if (!AssistPolicy.isSessionNetworkAllowed(appCtx)) {
+            return StartResult.Failed("network_not_allowed")
+        }
+        if (PairingStore(appCtx).isExpired()) {
+            return StartResult.Failed("key_expired")
+        }
+        if (!AssistBridge.isAlive()) {
+            return StartResult.Failed("assist_service_not_enabled")
+        }
+        val idBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        sessionIdHex = idBytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        val token = PairingStore(appCtx).token()
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(CryptoChannel.authKey(token), "HmacSHA256"))
+        sessionKey = mac.doFinal((DOMAIN + sessionIdHex).toByteArray(Charsets.UTF_8))
+        goalText = goal.trim()
+        startedAtMs = now
+        expiresAtMs = now + AssistPolicy.SESSION_MAX_MS
+        lastSeq = 0L
+        actionCount = 0
+        lastActionAtMs = now
+        lastActionExecutedAtMs = 0L
+        active = true
+        appContext = appCtx
+        registerScreenOffReceiver(appCtx)
+        mainHandler.postDelayed(expiryRunnable, AssistPolicy.SESSION_MAX_MS)
+        mainHandler.postDelayed(idleRunnable, AssistPolicy.IDLE_TIMEOUT_MS)
+        writeMirror(appCtx)
+        return StartResult.Started(sessionIdHex, AssistPolicy.SESSION_MAX_MS)
+    }
+
+    fun start(context: Context, goal: String): StartResult {
+        val result = startLocked(context, goal)
+        // Notifica os listeners SEM o lock: o RelayService envia pelo
+        // relay a partir daqui e não pode travar o estado da sessão.
+        if (result is StartResult.Started) {
+            val snapshot = synchronized(this) { listeners.toList() }
+            snapshot.forEach {
+                it.onSessionStarted(result.sessionId, goal.trim(), result.expiresInMs)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Valida um comando de assistência, nesta ordem (§3.6 do
+     * documento de segurança): sessão ativa e não expirada, session_id
+     * igual, HMAC da sessão válido (verificado ANTES do seq), seq
+     * maior que o último, rate limit (1 ação/2 s) e máximo de 150
+     * ações. Quando válido, consome o seq, conta a ação e reinicia o
+     * idle timer. Não executa nada: só valida.
+     */
+    @Synchronized
+    fun validate(cmd: JSONObject): Validation {
+        val now = System.currentTimeMillis()
+        if (!active) return Validation.Err("session_not_active")
+        if (now >= expiresAtMs) {
+            // Encerra com notificação aos listeners (assist-ended,
+            // banner, notificação): endLocked() aqui deixaria a UI e
+            // o Muse sem saber que a sessão morreu.
+            end("expired")
+            return Validation.Err("session_not_active", "expired")
+        }
+        if (now - lastActionAtMs >= AssistPolicy.IDLE_TIMEOUT_MS) {
+            end("idle")
+            return Validation.Err("session_not_active", "idle")
+        }
+        if (cmd.optString("session_id", "") != sessionIdHex) {
+            return Validation.Err("session_not_active", "wrong_session")
+        }
+        val seq = cmd.optLong("seq", -1)
+        val hmacB64 = cmd.optString("hmac", "")
+        if (seq < 0 || hmacB64.isEmpty()) {
+            return Validation.Err("bad_session_hmac", "missing_seq_or_hmac")
+        }
+        if (!verifySessionHmac(cmd, seq, hmacB64)) {
+            return Validation.Err("bad_session_hmac")
+        }
+        if (seq <= lastSeq) {
+            return Validation.Err("replayed_seq")
+        }
+        if (now - lastActionExecutedAtMs < AssistPolicy.MIN_ACTION_INTERVAL_MS) {
+            return Validation.Err("action_blocked", "rate_limited")
+        }
+        if (actionCount >= AssistPolicy.MAX_ACTIONS_PER_SESSION) {
+            return Validation.Err("action_blocked", "max_actions_reached")
+        }
+        lastSeq = seq
+        actionCount++
+        lastActionAtMs = now
+        lastActionExecutedAtMs = now
+        mainHandler.removeCallbacks(idleRunnable)
+        mainHandler.postDelayed(idleRunnable, AssistPolicy.IDLE_TIMEOUT_MS)
+        appContext?.let { writeMirror(it) }
+        return Validation.Ok
+    }
+
+    /** Encerra a sessão (idempotente): limpa o estado, zera a chave,
+     *  cancela os timers, remove o receiver de tela apagada, limpa o
+     *  espelho e avisa os listeners (que removem o banner e restauram
+     *  a notificação). */
+    fun end(reason: String) {
+        val snapshot: List<Listener>
+        synchronized(this) {
+            if (!active) return
+            endLocked(reason)
+            snapshot = listeners.toList()
+        }
+        snapshot.forEach { it.onSessionEnded(reason) }
+    }
+
+    /** Parte do end() que roda já com o lock. Não notifica os
+     *  listeners: quem chama decide. Grava o resumo da sessão
+     *  (objetivo, ações, motivo, hora) para a aba Ajuda mostrar. */
+    private fun endLocked(reason: String) {
+        mainHandler.removeCallbacks(expiryRunnable)
+        mainHandler.removeCallbacks(idleRunnable)
+        unregisterScreenOffReceiver()
+        val finishedGoal = goalText
+        val finishedActions = actionCount
+        val finishedAt = System.currentTimeMillis()
+        sessionKey.fill(0)
+        sessionKey = ByteArray(0)
+        sessionIdHex = ""
+        goalText = ""
+        active = false
+        lastEndAtMs = finishedAt
+        appContext?.let {
+            val time = java.text.SimpleDateFormat(
+                "HH:mm", java.util.Locale("pt", "BR")
+            ).format(java.util.Date(finishedAt))
+            val noun = if (finishedActions == 1) "ação" else "ações"
+            val summary = "Última sessão: $finishedGoal — $finishedActions $noun" +
+                " — encerrada (${reasonLabel(reason)}) às $time."
+            it.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("active", false)
+                .putLong("last_end_at", lastEndAtMs)
+                .putString("last_summary", summary)
+                .apply()
+        }
+    }
+
+    /** Motivo do fim da sessão em pt-BR, para o resumo na UI. */
+    private fun reasonLabel(reason: String): String = when (reason) {
+        "user_stop" -> "parada pelo Jonathas"
+        "expired" -> "tempo esgotado (15 min)"
+        "idle" -> "sem comandos por 3 min"
+        "screen_off" -> "tela bloqueada/apagada"
+        "pairing_revoked" -> "pareamento revogado"
+        "key_expired" -> "chave expirada"
+        "assist_service_disabled" -> "serviço de acessibilidade desligado"
+        else -> reason
+    }
+
+    /** Tela desbloqueada? O Android não deixa desbloquear pelo
+     *  serviço; se a tela travar, a sessão já morreu pelo receiver
+     *  de ACTION_SCREEN_OFF, mas cada ação confere de novo. */
+    fun isUnlocked(context: Context): Boolean {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE)
+            as android.app.KeyguardManager
+        return !km.isKeyguardLocked
+    }
+
+    /** Tela acesa? (Se apagou, o receiver já encerrou a sessão; esta
+     *  é a segunda checagem, antes de cada ação.) */
+    fun isScreenOn(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE)
+            as android.os.PowerManager
+        return pm.isInteractive
+    }
+
+    private fun registerScreenOffReceiver(ctx: Context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) end("screen_off")
+            }
+        }
+        try {
+            // O overload com flag (RECEIVER_NOT_EXPORTED) só existe
+            // a partir da API 33; abaixo disso, o overload antigo.
+            if (android.os.Build.VERSION.SDK_INT >=
+                android.os.Build.VERSION_CODES.TIRAMISU
+            ) {
+                ctx.registerReceiver(
+                    receiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    Context.RECEIVER_NOT_EXPORTED
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            }
+            screenOffReceiver = receiver
+        } catch (_: Exception) {
+            // Sem o receiver, o idle timeout e a checagem de
+            // isScreenOn/isUnlocked antes de cada ação continuam
+            // encerrando a sessão; só perde o fim imediato.
+            screenOffReceiver = null
+        }
+    }
+
+    private fun unregisterScreenOffReceiver() {
+        val receiver = screenOffReceiver ?: return
+        screenOffReceiver = null
+        try {
+            appContext?.unregisterReceiver(receiver)
+        } catch (_: Exception) { /* já removido */ }
+    }
+
+    private fun writeMirror(ctx: Context) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("active", active)
+            .putString("session_id", sessionIdHex)
+            .putString("goal", goalText)
+            .putLong("started_at", startedAtMs)
+            .putLong("expires_at", expiresAtMs)
+            .putInt("actions", actionCount)
+            .apply()
+    }
+
+    /** HMAC-SHA256(session_key, seq_be8 || canonical_json_sem_hmac),
+     *  comparado com MessageDigest.isEqual (tempo constante). */
+    private fun verifySessionHmac(cmd: JSONObject, seq: Long, hmacB64: String): Boolean {
+        return try {
+            val canonical = canonicalJson(cmd).toByteArray(Charsets.UTF_8)
+            val input = ByteBuffer.allocate(8).putLong(seq).array() + canonical
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(sessionKey, "HmacSHA256"))
+            val expected = mac.doFinal(input)
+            MessageDigest.isEqual(expected, CryptoChannel.b64decode(hmacB64))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * JSON canônico do comando SEM o campo "hmac": chaves ordenadas,
+     * separadores "," e ":", sem espaços, strings em UTF-8 cru.
+     * Espelho exato de json.dumps(cmd_sem_hmac, sort_keys=True,
+     * separators=(",", ":"), ensure_ascii=False) no Python, MAIS o
+     * escape de "/" como "\/": o JSONObject.quote escapa a barra e
+     * o json.dumps não escapa — o lado Python aplica o mesmo replace
+     * (ver canonical_json em muse_relay_assist.py). Qualquer diferença
+     * aqui quebra a verificação nos dois lados.
+     */
+    private fun canonicalJson(obj: JSONObject): String {
+        val keys = obj.keys().asSequence().toList().sorted()
+        val sb = StringBuilder("{")
+        var first = true
+        for (k in keys) {
+            if (k == "hmac") continue
+            if (!first) sb.append(",")
+            first = false
+            sb.append(JSONObject.quote(k)).append(":")
+                .append(canonicalValue(obj.get(k)))
+        }
+        sb.append("}")
+        return sb.toString()
+    }
+
+    private fun canonicalValue(v: Any?): String = when (v) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> canonicalJson(v)
+        is JSONArray -> {
+            val sb = StringBuilder("[")
+            for (i in 0 until v.length()) {
+                if (i > 0) sb.append(",")
+                sb.append(canonicalValue(v.get(i)))
+            }
+            sb.append("]")
+            sb.toString()
+        }
+        is String -> JSONObject.quote(v)
+        is Boolean, is Number -> v.toString()
+        else -> JSONObject.quote(v.toString())
+    }
+}

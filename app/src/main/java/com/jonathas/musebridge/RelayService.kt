@@ -29,6 +29,12 @@ import android.os.SystemClock
  */
 class RelayService : Service() {
 
+    companion object {
+        /** Ação da notificação PARAR: encerra a sessão de assistência
+         *  remota (o PendingIntent volta para este serviço). */
+        const val ACTION_STOP_ASSIST = "com.jonathas.musebridge.STOP_ASSIST"
+    }
+
     private var relayClient: RelayClient? = null
     // WakeLock parcial: mantém a CPU acordada no Doze para o socket
     // do relay não morrer quando o app sai do foco. A HyperOS mata
@@ -84,6 +90,7 @@ class RelayService : Service() {
     private val expiryChecker = object : Runnable {
         override fun run() {
             if (PairingStore(this@RelayService).isExpired()) {
+                AssistSession.end("key_expired")
                 relayClient?.disconnect()
                 ActivityLog.log(this@RelayService, "Chave expirada. Acesso cortado.")
                 setStatus(
@@ -96,8 +103,37 @@ class RelayService : Service() {
         }
     }
 
+    /** Observa a sessão de assistência: quando começa, avisa o Muse
+     *  (assist-start, com session_id/goal/expiração) e troca a
+     *  notificação persistente pela de sessão ativa (com PARAR);
+     *  quando termina, avisa o Muse (assist-ended) e restaura a
+     *  notificação normal. Se o canal E2E ainda não estava pronto no
+     *  início, o assist-start é reenviado em sendMuseInstructions().
+     *  O assist-ended do assist_end (comando) também passa por aqui:
+     *  é a ÚNICA resposta daquele comando. */
+    private val assistListener = object : AssistSession.Listener {
+        override fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long) {
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "assist-start")
+                put("session_id", sessionId)
+                put("goal", goal)
+                put("expires_in_s", expiresInMs / 1000)
+            })
+            setAssistNotification(true)
+        }
+
+        override fun onSessionEnded(reason: String) {
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "assist-ended")
+                put("reason", reason)
+            })
+            setAssistNotification(false)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        AssistSession.addListener(assistListener)
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
             NotificationChannel(
@@ -128,6 +164,12 @@ class RelayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Botão PARAR da notificação de sessão ativa: encerra a
+        // sessão sem reconectar (o serviço já está rodando).
+        if (intent?.action == ACTION_STOP_ASSIST) {
+            AssistSession.end("user_stop")
+            return START_STICKY
+        }
         connect()
         expiryHandler.postDelayed(expiryChecker, 60_000)
         return START_STICKY
@@ -136,6 +178,7 @@ class RelayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        AssistSession.removeListener(assistListener)
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) { /* já liberado */ }
@@ -191,10 +234,16 @@ class RelayService : Service() {
 
     /** Marca em "relay_state" se o Muse está executando um comando,
      *  para a MainActivity mostrar a animação de trabalho. A
-     *  notificação em primeiro plano também reflete o estado. */
+     *  notificação em primeiro plano também reflete o estado — mas
+     *  durante uma sessão de assistência ela fica na versão da sessão
+     *  (com o botão PARAR), para o usuário nunca perder o controle. */
     private fun setWorking(working: Boolean) {
         val prefs = getSharedPreferences("relay_state", MODE_PRIVATE)
         prefs.edit().putBoolean("working", working).apply()
+        if (AssistSession.isActive) {
+            setAssistNotification(true)
+            return
+        }
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         val text = if (working) "Muse trabalhando…"
         else prefs.getString("detail", null)
@@ -214,12 +263,41 @@ class RelayService : Service() {
             .putString("detail", detail)
             .putLong("updated_at", System.currentTimeMillis())
             .apply()
+        if (AssistSession.isActive) {
+            setAssistNotification(true)
+            return
+        }
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             2,
             museNotification()
                 .setContentTitle("Muse Bridge")
                 .setContentText(detail)
+                .build()
+        )
+    }
+
+    /** Notificação de sessão ativa ("Assistência remota ativa — toque
+     *  para parar", com ação PARAR que volta para este serviço) ou
+     *  restauração da notificação normal quando a sessão termina. */
+    private fun setAssistNotification(active: Boolean) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (!active) {
+            updateConnectionStatus()
+            return
+        }
+        val stopIntent = Intent(this, RelayService::class.java)
+            .setAction(ACTION_STOP_ASSIST)
+        val stopPending = PendingIntent.getService(
+            this, 0, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.notify(
+            2,
+            museNotification()
+                .setContentTitle("Muse Bridge")
+                .setContentText("Assistência remota ativa — toque para parar")
+                .addAction(R.drawable.ic_muse_notification, "PARAR", stopPending)
                 .build()
         )
     }
@@ -431,7 +509,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 6)
+                put("version", 7)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -454,6 +532,23 @@ class RelayService : Service() {
                 put("watch_id", WatchId.get(this@RelayService))
             })
             ActivityLog.log(this, "Instruções enviadas ao Muse.")
+            // Se uma sessão já estava ativa quando o canal E2E ficou
+            // pronto (o usuário começou antes do Muse conectar), o
+            // assist-start do onSessionStarted foi descartado por não
+            // haver canal; reenvia agora para o Muse conhecer a
+            // sessão (session_id + goal) e poder assinar comandos.
+            if (AssistSession.isActive) {
+                val id = AssistSession.sessionId
+                val g = AssistSession.goal
+                if (id != null && g != null) {
+                    sendBlobJson(org.json.JSONObject().apply {
+                        put("cmd", "assist-start")
+                        put("session_id", id)
+                        put("goal", g)
+                        put("expires_in_s", AssistSession.remainingMs() / 1000)
+                    })
+                }
+            }
         } catch (e: Exception) {
             ActivityLog.log(this, "Falha ao enviar instruções: ${e.message}.")
         }
@@ -660,6 +755,7 @@ class RelayService : Service() {
     private fun handleCommand(plaintextJson: String) {
         commandExecutor.execute {
             if (PairingStore(this).isExpired()) {
+                AssistSession.end("key_expired")
                 relayClient?.disconnect()
                 ActivityLog.log(this, "Chave expirada. Acesso cortado.")
                 setStatus(
@@ -691,6 +787,10 @@ class RelayService : Service() {
                     path
                 }
                 ActivityLog.log(this, "Comando recebido: ${commandLabel(action)} ($display).")
+                if (action.startsWith("assist_")) {
+                    handleAssistCommand(cmd, action)
+                    return@execute
+                }
                 if (action == "send") {
                     if (BridgeCommandExecutor.safeFile(path) == null) {
                         ActivityLog.log(this, "Comando recusado: caminho fora do armazenamento ($path).")
@@ -796,5 +896,151 @@ class RelayService : Service() {
                 setWorking(false)
             }
         }
+    }
+
+    /** Comandos assist_*: validados pela sessão e executados no
+     *  MuseAssistService via AssistBridge. Roda na fila única de
+     *  comandos (commandExecutor), como os demais.
+     *
+     *  Ordem das verificações (§3.6): 1. sessão/HMAC/seq/rate limit
+     *  (AssistSession.validate — HMAC verificado ANTES do seq);
+     *  2. tela desbloqueada e acesa; 3. pacote em primeiro plano não
+     *  bloqueado e sem diálogo de permissão do sistema; 4. checagens
+     *  por comando (assist_open, assist_type); 5. o serviço verifica
+     *  nó (existe/visível/dentro da tela/do pacote esperado),
+     *  overlay, senha e confirmação financeira antes de executar.
+     *  NUNCA ACTION_PASTE nem leitura de clipboard (não existe esse
+     *  caminho no serviço).
+     *
+     *  Cada ação/recusa vai para o AssistAuditLog (append-only com
+     *  hash); recusas de HMAC e replay vão também para o
+     *  SessionAuditLog. A resposta traz o resultado + um dump compacto
+     *  novo (exceto assist_screen, que JÁ é o dump, e assist_end,
+     *  cuja resposta é o assist-ended enviado pelo listener). */
+    private fun handleAssistCommand(cmd: org.json.JSONObject, action: String) {
+        val sessionId = cmd.optString("session_id", "")
+        val fgPackage = AssistBridge.currentPackage() ?: ""
+        fun refuse(code: String, detail: String = "") {
+            AssistAuditLog.log(this, sessionId, action, fgPackage, "", "error:$code")
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", action)
+                put("error", code)
+                if (detail.isNotEmpty()) put("detail", detail)
+            })
+        }
+        // 1. Sessão/HMAC/seq/rate limit.
+        when (val v = AssistSession.validate(cmd)) {
+            is AssistSession.Validation.Err -> {
+                AssistAuditLog.log(
+                    this, sessionId, action, fgPackage, "", "error:${v.code}"
+                )
+                if (v.code == "bad_session_hmac" || v.code == "replayed_seq") {
+                    audit("assist_${v.code}", action)
+                }
+                sendBlobJson(org.json.JSONObject().apply {
+                    put("cmd", action)
+                    put("error", v.code)
+                    if (v.detail.isNotEmpty()) put("detail", v.detail)
+                })
+                return
+            }
+            is AssistSession.Validation.Ok -> { /* segue */ }
+        }
+        // 2. Tela desbloqueada e acesa. Se travou/apagou, a sessão
+        // morre aqui mesmo (o receiver de ACTION_SCREEN_OFF já
+        // deveria tê-la encerrado; esta é a segunda checagem).
+        if (!AssistSession.isUnlocked(this) || !AssistSession.isScreenOn(this)) {
+            AssistSession.end("screen_locked")
+            refuse("session_not_active", "screen_locked")
+            return
+        }
+        // 3. Pacote em primeiro plano não bloqueado e sem diálogo de
+        // permissão do sistema (o serviço confere de novo com a raiz
+        // da janela ativa, no instante da ação).
+        if (fgPackage.isNotEmpty()) {
+            if (AssistPolicy.isPackageBlocked(fgPackage)) {
+                refuse("package_not_allowed")
+                return
+            }
+            if (AssistPolicy.isSystemPermissionDialog(fgPackage)) {
+                refuse("action_blocked", "system_permission_dialog")
+                return
+            }
+        }
+        // assist_end: encerra; a resposta é o assist-ended que o
+        // listener do AssistSession envia — não enviar outra aqui.
+        if (action == "assist_end") {
+            AssistAuditLog.log(
+                this, sessionId, action, fgPackage, "", "ok"
+            )
+            AssistSession.end(cmd.optString("reason", "muse_end"))
+            return
+        }
+        // 4. Checagens por comando.
+        when (action) {
+            "assist_open" -> {
+                val pkg = cmd.optString("package", "")
+                val settingsAction = cmd.optString("settings_action", "")
+                if (pkg.isNotEmpty() && AssistPolicy.isPackageBlocked(pkg)) {
+                    refuse("package_not_allowed")
+                    return
+                }
+                if (settingsAction.isNotEmpty()) {
+                    if (!settingsAction.startsWith("android.settings.") ||
+                        AssistPolicy.isSettingsActionBlocked(settingsAction)
+                    ) {
+                        refuse("action_blocked", "settings_blocked")
+                        return
+                    }
+                }
+                if (pkg.isEmpty() && settingsAction.isEmpty()) {
+                    refuse("action_blocked", "missing_target")
+                    return
+                }
+            }
+            "assist_type" -> {
+                if (cmd.optString("text", "").length > 500) {
+                    refuse("action_blocked", "text_too_long")
+                    return
+                }
+            }
+        }
+        // 5. Execução no serviço (que verifica nó, overlay, senha e
+        // confirmação financeira). Timeouts: 8 s para tap/swipe/type,
+        // 5 s para screen e demais.
+        val timeoutMs = when (action) {
+            "assist_tap", "assist_swipe", "assist_type" -> 8_000L
+            else -> 5_000L
+        }
+        val result = AssistBridge.execute(action, cmd, timeoutMs)
+        val ok = result.optBoolean("ok", false)
+        val error = result.optString("error", "")
+        AssistAuditLog.log(
+            this, sessionId, action, fgPackage,
+            result.optString("node_text", ""),
+            if (ok) "ok" else "error:$error"
+        )
+        val response = org.json.JSONObject().apply {
+            put("cmd", action)
+            put("session_id", sessionId)
+        }
+        val keys = result.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            response.put(k, result.get(k))
+        }
+        // Dump compacto novo, do estado depois da ação (o Muse decide
+        // o próximo passo com a tela atual). Sem dump se a sessão
+        // morreu no meio da ação.
+        if (action != "assist_screen" && AssistSession.isActive) {
+            val fresh = AssistBridge.execute(
+                "assist_screen", org.json.JSONObject(), 5_000L
+            )
+            if (fresh.optBoolean("ok", false)) {
+                fresh.remove("ok")
+                response.put("screen", fresh)
+            }
+        }
+        sendBlobJson(response)
     }
 }

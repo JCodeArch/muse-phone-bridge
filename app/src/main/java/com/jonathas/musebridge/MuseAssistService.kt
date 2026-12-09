@@ -1,0 +1,660 @@
+package com.jonathas.musebridge
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import org.json.JSONObject
+
+/**
+ * Serviço de acessibilidade da assistência remota (Frente A, Fase 1).
+ *
+ * O serviço SÓ lê a árvore da janela ativa e executa gestos/ações sob
+ * demanda: não escuta eventos continuamente nem lê notificações. O
+ * único evento observado é TYPE_WINDOW_STATE_CHANGED, só para saber o
+ * pacote/activity em primeiro plano (config: typeWindowStateChanged
+ * apenas, ver res/xml/assist_service_config.xml).
+ *
+ * Tudo aqui roda na main thread (gestos e ações de nó exigem isso);
+ * o AssistBridge posta o trabalho aqui e aguarda o resultado.
+ *
+ * Antes de CADA ação, nesta ordem (§3.6): o pacote em primeiro plano
+ * (da raiz da janela ativa, fonte autoritativa) não está bloqueado
+ * (AssistPolicy.isPackageBlocked) e não é diálogo de permissão do
+ * sistema; nenhuma janela de overlay de outro pacote por cima
+ * (getWindows()); o nó existe, está visível, dentro da tela e é do
+ * pacote esperado; o nó não é senha nem confirmação financeira.
+ * NUNCA ACTION_PASTE, nunca leitura de clipboard.
+ *
+ * O indicador de toque aparece ~400 ms ANTES do toque (para o
+ * Jonathas ver onde o Muse vai clicar), pulsa durante o toque e some
+ * ~300 ms depois. O banner da sessão é mostrado/escondido pelo
+ * listener do AssistSession.
+ *
+ * A sessão morre junto com o serviço: onUnbind/onDestroy encerram a
+ * sessão (serviço desativado), removem banner e indicador.
+ */
+class MuseAssistService : AccessibilityService() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var banner: AssistBanner
+    private lateinit var touchIndicator: AssistTouchIndicator
+
+    /** Pacote em primeiro plano (último TYPE_WINDOW_STATE_CHANGED). */
+    @Volatile
+    var currentPackage: String? = null
+        private set
+
+    /** Activity em primeiro plano (className do último
+     *  TYPE_WINDOW_STATE_CHANGED). */
+    @Volatile
+    var currentActivity: String? = null
+        private set
+
+    private val sessionListener = object : AssistSession.Listener {
+        override fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long) {
+            mainHandler.post { banner.show() }
+        }
+
+        override fun onSessionEnded(reason: String) {
+            mainHandler.post {
+                banner.hide()
+                touchIndicator.hide()
+            }
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        banner = AssistBanner(this) { AssistSession.end("user_stop") }
+        touchIndicator = AssistTouchIndicator(this)
+        AssistBridge.set(this)
+        AssistSession.addListener(sessionListener)
+        // Se o processo morreu no meio de uma sessão, o estado em
+        // memória se foi; o espelho em prefs pode dizer "ativa", mas
+        // sem sessão viva não há o que mostrar. O banner só aparece
+        // em onSessionStarted de uma sessão nova.
+        if (AssistSession.isActive) banner.show()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        event.packageName?.toString()?.let { currentPackage = it }
+        event.className?.toString()?.let { currentActivity = it }
+    }
+
+    override fun onInterrupt() {
+        // Nada contínuo para interromper: as ações são sob demanda.
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        // Serviço desativado (ou desvinculado): a sessão termina.
+        AssistSession.end("service_disabled")
+        AssistBridge.clear(this)
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        AssistSession.end("service_disabled")
+        AssistSession.removeListener(sessionListener)
+        AssistBridge.clear(this)
+        try {
+            banner.hide()
+        } catch (_: Exception) { /* serviço morrendo */ }
+        try {
+            touchIndicator.hide()
+        } catch (_: Exception) { /* serviço morrendo */ }
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------
+    // Ponto de entrada (chamado pelo AssistBridge, na main thread).
+    // done() é chamado exatamente uma vez, sempre.
+    // ------------------------------------------------------------------
+
+    fun performAssistAction(action: String, params: JSONObject, done: (JSONObject) -> Unit) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { performAssistAction(action, params, done) }
+            return
+        }
+        var doneCalled = false
+        val doneOnce: (JSONObject) -> Unit = { r ->
+            if (!doneCalled) {
+                doneCalled = true
+                done(r)
+            }
+        }
+        try {
+            when (action) {
+                "assist_screen" -> doneOnce(screenDump())
+                "assist_tap" -> tap(params, doneOnce)
+                "assist_swipe" -> swipe(params, doneOnce)
+                "assist_type" -> type(params, doneOnce)
+                "assist_scroll" -> scroll(params, doneOnce)
+                "assist_back" -> doneOnce(globalAction(GLOBAL_ACTION_BACK))
+                "assist_home" -> doneOnce(globalAction(GLOBAL_ACTION_HOME))
+                "assist_recents" -> doneOnce(globalAction(GLOBAL_ACTION_RECENTS))
+                "assist_open" -> doneOnce(open(params))
+                else -> doneOnce(AssistBridge.errorResult("unknown_action", action))
+            }
+        } catch (e: Exception) {
+            doneOnce(AssistBridge.errorResult("action_failed", e.message ?: "exception"))
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Ações.
+    // ------------------------------------------------------------------
+
+    /** Dump da janela ativa (o RelayService devolve ele ao Muse).
+     *  O dump é o dado mais sensível da sessão, então passa pelo gate
+     *  (pacote bloqueado / diálogo de permissão / overlay) mesmo
+     *  sendo só leitura. */
+    private fun screenDump(): JSONObject {
+        when (val g = gateCheck()) {
+            is GateResult.Refused -> return g.error
+            is GateResult.Ok -> { /* segue */ }
+        }
+        val root = rootInActiveWindow
+        return try {
+            val dump = ScreenDump.build(
+                root, root?.packageName?.toString() ?: currentPackage, currentActivity
+            )
+            dump.put("ok", true)
+            dump
+        } finally {
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+        }
+    }
+
+    /** Tap por node_id ou por coordenadas (x, y). Parâmetro opcional
+     *  "long": true faz toque longo no nó (não vale para coordenadas). */
+    private fun tap(params: JSONObject, done: (JSONObject) -> Unit) {
+        if (params.has("node_id")) {
+            tapNode(params.optInt("node_id", -1), params.optBoolean("long", false), done)
+            return
+        }
+        val x = params.optInt("x", -1)
+        val y = params.optInt("y", -1)
+        val (w, h) = screenSize()
+        if (x < 0 || y < 0 || x >= w || y >= h) {
+            done(AssistBridge.errorResult("action_blocked", "out_of_bounds"))
+            return
+        }
+        val gate = when (val g = gateCheck()) {
+            is GateResult.Refused -> {
+                done(g.error)
+                return
+            }
+            is GateResult.Ok -> g.gate
+        }
+        // Tap por coordenada é cego: verifica o que está sob o ponto
+        // (nó mais específico contendo x,y) e recusa senha/confirmação.
+        val root = rootInActiveWindow
+        try {
+            val under = findNodeAt(root, x, y)
+            try {
+                if (under != null) {
+                    val check = nodeCheck(under, gate)
+                    if (check != null) {
+                        done(check)
+                        return
+                    }
+                }
+            } finally {
+                try {
+                    under?.recycle()
+                } catch (_: Exception) { /* já reciclado */ }
+            }
+        } finally {
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+        }
+        touchIndicator.show(x, y)
+        mainHandler.postDelayed({
+            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
+                .build()
+            try {
+                dispatchGesture(gesture, gestureCallback(done), null)
+            } catch (_: Exception) {
+                touchIndicator.hide()
+                done(AssistBridge.errorResult("action_blocked", "dispatch_failed"))
+            }
+        }, INDICATOR_LEAD_MS)
+    }
+
+    private fun tapNode(nodeId: Int, longPress: Boolean, done: (JSONObject) -> Unit) {
+        val gate = when (val g = gateCheck()) {
+            is GateResult.Refused -> {
+                done(g.error)
+                return
+            }
+            is GateResult.Ok -> g.gate
+        }
+        val root = rootInActiveWindow
+        val node = ScreenDump.findNodeById(root, nodeId)
+        if (node == null) {
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(AssistBridge.errorResult("node_not_found"))
+            return
+        }
+        val check = nodeCheck(node, gate)
+        if (check != null) {
+            node.recycle()
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(check)
+            return
+        }
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val nodeText = nodeDisplayText(node)
+        val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK
+            else AccessibilityNodeInfo.ACTION_CLICK
+        touchIndicator.show(rect.centerX(), rect.centerY())
+        mainHandler.postDelayed({
+            val ok = try {
+                node.performAction(action)
+            } catch (_: Exception) {
+                false
+            } finally {
+                node.recycle()
+                try {
+                    root?.recycle()
+                } catch (_: Exception) { /* já reciclado */ }
+            }
+            mainHandler.postDelayed({
+                touchIndicator.hide()
+                done(if (ok) AssistBridge.okResult().apply {
+                    put("node_text", nodeText)
+                } else AssistBridge.errorResult("action_blocked", "perform_action_failed"))
+            }, INDICATOR_TRAIL_MS)
+        }, INDICATOR_LEAD_MS)
+    }
+
+    /** Swipe de (x1,y1) a (x2,y2) em duration_ms (máx 2000). O
+     *  indicador marca o ponto de início. Também é assim que se rola
+     *  a tela (não há comando de scroll por nó em v1). */
+    private fun swipe(params: JSONObject, done: (JSONObject) -> Unit) {
+        val x1 = params.optInt("x1", -1)
+        val y1 = params.optInt("y1", -1)
+        val x2 = params.optInt("x2", -1)
+        val y2 = params.optInt("y2", -1)
+        val duration = params.optInt("duration_ms", 300)
+        val (w, h) = screenSize()
+        if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 ||
+            x1 >= w || y1 >= h || x2 >= w || y2 >= h
+        ) {
+            done(AssistBridge.errorResult("action_blocked", "out_of_bounds"))
+            return
+        }
+        if (duration > 2000) {
+            done(AssistBridge.errorResult("action_blocked", "duration_too_long"))
+            return
+        }
+        when (val g = gateCheck()) {
+            is GateResult.Refused -> {
+                done(g.error)
+                return
+            }
+            is GateResult.Ok -> { /* segue */ }
+        }
+        touchIndicator.show(x1, y1)
+        mainHandler.postDelayed({
+            val path = Path().apply {
+                moveTo(x1.toFloat(), y1.toFloat())
+                lineTo(x2.toFloat(), y2.toFloat())
+            }
+            val gesture = GestureDescription.Builder()
+                .addStroke(
+                    GestureDescription.StrokeDescription(
+                        path, 0, duration.coerceIn(50, 2000).toLong()
+                    )
+                )
+                .build()
+            try {
+                dispatchGesture(gesture, gestureCallback(done), null)
+            } catch (_: Exception) {
+                touchIndicator.hide()
+                done(AssistBridge.errorResult("action_blocked", "dispatch_failed"))
+            }
+        }, INDICATOR_LEAD_MS)
+    }
+
+    /** Digita text (máx 500, validado no RelayService) num campo
+     *  editável. Campo de senha é recusado. */
+    private fun type(params: JSONObject, done: (JSONObject) -> Unit) {
+        val nodeId = params.optInt("node_id", -1)
+        val text = params.optString("text", "")
+        val gate = when (val g = gateCheck()) {
+            is GateResult.Refused -> {
+                done(g.error)
+                return
+            }
+            is GateResult.Ok -> g.gate
+        }
+        val root = rootInActiveWindow
+        val node = ScreenDump.findNodeById(root, nodeId)
+        if (node == null) {
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(AssistBridge.errorResult("node_not_found"))
+            return
+        }
+        val check = nodeCheck(node, gate)
+        if (check != null) {
+            node.recycle()
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(check)
+            return
+        }
+        if (!node.isEditable) {
+            node.recycle()
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(AssistBridge.errorResult("action_blocked", "node_not_editable"))
+            return
+        }
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text
+            )
+        }
+        val ok = try {
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        } catch (_: Exception) {
+            false
+        } finally {
+            node.recycle()
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+        }
+        done(if (ok) AssistBridge.okResult()
+            else AssistBridge.errorResult("action_blocked", "set_text_failed"))
+    }
+
+    /** Rola um nó rolável para frente ou para trás (direction =
+     *  "forward" | "backward"). Ação de serviço, sem comando de relay
+     *  em v1 — a rolagem pelo Muse usa assist_swipe (gesto). */
+    private fun scroll(params: JSONObject, done: (JSONObject) -> Unit) {
+        val nodeId = params.optInt("node_id", -1)
+        val forward = params.optString("direction", "forward") != "backward"
+        val gate = when (val g = gateCheck()) {
+            is GateResult.Refused -> {
+                done(g.error)
+                return
+            }
+            is GateResult.Ok -> g.gate
+        }
+        val root = rootInActiveWindow
+        val node = ScreenDump.findNodeById(root, nodeId)
+        if (node == null) {
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(AssistBridge.errorResult("node_not_found"))
+            return
+        }
+        val check = nodeCheck(node, gate)
+        if (check != null) {
+            node.recycle()
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(check)
+            return
+        }
+        if (!node.isScrollable) {
+            node.recycle()
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+            done(AssistBridge.errorResult("action_blocked", "node_not_scrollable"))
+            return
+        }
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val ok = try {
+            node.performAction(action)
+        } catch (_: Exception) {
+            false
+        } finally {
+            node.recycle()
+            try {
+                root?.recycle()
+            } catch (_: Exception) { /* já reciclado */ }
+        }
+        done(if (ok) AssistBridge.okResult()
+            else AssistBridge.errorResult("action_blocked", "scroll_failed"))
+    }
+
+    private fun globalAction(action: Int): JSONObject {
+        val ok = try {
+            performGlobalAction(action)
+        } catch (_: Exception) {
+            false
+        }
+        return if (ok) AssistBridge.okResult()
+            else AssistBridge.errorResult("action_blocked", "global_action_failed")
+    }
+
+    /** Abre um app por pacote ou uma tela de Configurações por
+     *  settings_action. O RelayService já recusou pacote bloqueado e
+     *  settings_action bloqueada; aqui só executa. */
+    private fun open(params: JSONObject): JSONObject {
+        val pkg = params.optString("package", "")
+        val settingsAction = params.optString("settings_action", "")
+        return try {
+            val intent = when {
+                pkg.isNotEmpty() -> packageManager.getLaunchIntentForPackage(pkg)
+                    ?: return AssistBridge.errorResult("action_blocked", "no_launch_intent")
+                settingsAction.isNotEmpty() -> Intent(settingsAction)
+                else -> return AssistBridge.errorResult("action_blocked", "missing_target")
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            AssistBridge.okResult()
+        } catch (e: Exception) {
+            AssistBridge.errorResult("action_blocked", e.message ?: "open_failed")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Verificações pré-ação (§3.6).
+    // ------------------------------------------------------------------
+
+    /** Pacote em primeiro plano no momento da ação. */
+    private data class Gate(val foregroundPackage: String)
+
+    private sealed class GateResult {
+        data class Ok(val gate: Gate) : GateResult()
+        data class Refused(val error: JSONObject) : GateResult()
+    }
+
+    /** Checa pacote em primeiro plano e overlay, com o erro explícito
+     *  de cada recusa. A fonte é a raiz da janela ativa, autoritativa
+     *  no instante da ação (o RelayService já fez as mesmas checagens
+     *  com o pacote do evento; aqui é a segunda camada). */
+    private fun gateCheck(): GateResult {
+        val root = rootInActiveWindow
+        val pkg = root?.packageName?.toString() ?: currentPackage
+        try {
+            root?.recycle()
+        } catch (_: Exception) { /* já reciclado */ }
+        if (pkg.isNullOrEmpty()) {
+            return GateResult.Refused(
+                AssistBridge.errorResult("action_blocked", "no_foreground_package")
+            )
+        }
+        if (AssistPolicy.isPackageBlocked(pkg)) {
+            return GateResult.Refused(AssistBridge.errorResult("package_not_allowed"))
+        }
+        if (AssistPolicy.isSystemPermissionDialog(pkg)) {
+            return GateResult.Refused(
+                AssistBridge.errorResult("action_blocked", "system_permission_dialog")
+            )
+        }
+        if (overlayDetected(pkg)) {
+            return GateResult.Refused(AssistBridge.errorResult("overlay_detected"))
+        }
+        return GateResult.Ok(Gate(pkg))
+    }
+
+    /** Checagens do nó: existe (já garantido por quem chamou),
+     *  visível, dentro da tela, do pacote esperado, não é senha nem
+     *  confirmação financeira. Devolve null quando passa. */
+    private fun nodeCheck(node: AccessibilityNodeInfo, gate: Gate): JSONObject? {
+        if (!node.isVisibleToUser) {
+            return AssistBridge.errorResult("node_not_visible")
+        }
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val (w, h) = screenSize()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h) {
+            return AssistBridge.errorResult("node_not_visible", "out_of_screen")
+        }
+        val nodePkg = node.packageName?.toString() ?: ""
+        if (nodePkg.isNotEmpty() && nodePkg != gate.foregroundPackage) {
+            return AssistBridge.errorResult("package_not_allowed")
+        }
+        if (node.isPassword) {
+            return AssistBridge.errorResult("password_field")
+        }
+        val text = node.text?.toString() ?: ""
+        val desc = node.contentDescription?.toString() ?: ""
+        if (AssistPolicy.isConfirmationText(text) ||
+            AssistPolicy.isConfirmationText(desc)
+        ) {
+            return AssistBridge.errorResult("action_blocked", "confirmation_text")
+        }
+        return null
+    }
+
+    /** Nenhuma janela de overlay de outro pacote por cima da janela
+     *  ativa. O banner e o indicador do próprio Bridge são
+     *  TYPE_ACCESSIBILITY_OVERLAY do próprio pacote e não contam. */
+    private fun overlayDetected(expectedPackage: String): Boolean {
+        val wins = try {
+            windows
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        val ownPackage = packageName
+        for (w in wins) {
+            try {
+                val type = w.type
+                val isOverlayType = type == AccessibilityWindowInfo.TYPE_APPLICATION_OVERLAY ||
+                    type == AccessibilityWindowInfo.TYPE_SYSTEM_ALERT ||
+                    type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                val root = try {
+                    w.root
+                } catch (_: Exception) {
+                    null
+                }
+                val pkg = root?.packageName?.toString()
+                try {
+                    root?.recycle()
+                } catch (_: Exception) { /* já reciclado */ }
+                if (pkg.isNullOrEmpty() || pkg == ownPackage) continue
+                if (isOverlayType) return true
+                if (type == AccessibilityWindowInfo.TYPE_APPLICATION && w.isFocused &&
+                    pkg != expectedPackage
+                ) {
+                    return true
+                }
+            } finally {
+                try {
+                    w.recycle()
+                } catch (_: Exception) { /* já reciclado */ }
+            }
+        }
+        return false
+    }
+
+    /** Nó mais específico (menor área) contendo o ponto, entre os
+     *  visíveis — para validar um tap por coordenada. */
+    private fun findNodeAt(root: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {
+        val nodes = ScreenDump.collect(root)
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Int.MAX_VALUE
+        val rect = Rect()
+        for (n in nodes) {
+            n.getBoundsInScreen(rect)
+            if (!rect.contains(x, y)) continue
+            val area = rect.width() * rect.height()
+            if (area < bestArea) {
+                bestArea = area
+                best = n
+            }
+        }
+        for (n in nodes) {
+            if (n !== best) {
+                try {
+                    n.recycle()
+                } catch (_: Exception) { /* já reciclado */ }
+            }
+        }
+        return best
+    }
+
+    /** Texto do nó para o log de auditoria (sem conteúdo sensível:
+     *  senha vira "", códigos de 6 dígitos redigidos, máx 100). */
+    private fun nodeDisplayText(node: AccessibilityNodeInfo): String {
+        if (node.isPassword) return ""
+        val text = node.text?.toString() ?: node.contentDescription?.toString() ?: ""
+        return AssistPolicy.redactSixDigitCodes(text.take(100))
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    /** Callback de gesto: esconde o indicador ~300 ms depois de
+     *  concluir/cancelar e devolve o resultado. */
+    private fun gestureCallback(done: (JSONObject) -> Unit) =
+        object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                mainHandler.postDelayed({
+                    touchIndicator.hide()
+                    done(AssistBridge.okResult())
+                }, INDICATOR_TRAIL_MS)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                mainHandler.postDelayed({
+                    touchIndicator.hide()
+                    done(AssistBridge.errorResult("action_blocked", "gesture_cancelled"))
+                }, INDICATOR_TRAIL_MS)
+            }
+        }
+
+    companion object {
+        /** O indicador aparece este tempo ANTES do toque. */
+        private const val INDICATOR_LEAD_MS = 400L
+        /** O indicador some este tempo DEPOIS do toque. */
+        private const val INDICATOR_TRAIL_MS = 300L
+    }
+}
