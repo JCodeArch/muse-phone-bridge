@@ -95,6 +95,32 @@
                     android:textSize="13sp"
                     android:visibility="gone" />
 
+                <LinearLayout
+                    android:id="@+id/workingRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+
+                    <ImageView
+                        android:id="@+id/workingMascot"
+                        android:layout_width="32dp"
+                        android:layout_height="32dp"
+                        android:contentDescription="Muse trabalhando"
+                        android:src="@mipmap/ic_launcher" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="Muse trabalhando…"
+                        android:textColor="#7E57C2"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <TextView
                     android:id="@+id/relayLastCommand"
                     android:layout_width="wrap_content"
