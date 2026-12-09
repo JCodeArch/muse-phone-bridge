@@ -77,6 +77,16 @@ All notable changes to Muse Phone Bridge.
   valendo: o app nunca instala apps, nunca age em banco/senha/
   pagamento, nunca envia mensagem e nunca desbloqueia o aparelho.
 
+### Fixed
+- Aba Ajuda sempre mostrava "Serviço de acessibilidade: inativo" e o
+  botão "Iniciar ajuda do Muse" recusava, mesmo com o serviço ligado
+  nas Configurações (2026-12-09, no POCO): a checagem lia
+  `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` e comparava com o
+  nome curto `.MuseAssistService`, mas o Android grava o nome completo
+  da classe. Agora a checagem usa `AccessibilityManager.
+  getEnabledAccessibilityServiceList()`, que resolve o componente do
+  jeito certo.
+
 ### Planned
 - Testes no celular real: ativação no POCO (restricted settings) e os
   20 testes do §4.6 + 3 do indicador de toque (ver
