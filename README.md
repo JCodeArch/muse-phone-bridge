@@ -112,7 +112,13 @@ Muse faz o resto.
   ou envio ao Muse): o mascote do Muse solta fogos, dança, pula de
   alegria ou gira, com confetes, por pouco mais de 2 segundos.
 - **Funcionamento em segundo plano**, com serviço em primeiro plano, para
-  continuar respondendo mesmo com o app fechado.
+  continuar respondendo mesmo com o app fechado: o serviço segura um
+  WakeLock parcial (a CPU fica acordada no Doze), a aba Início tem um
+  cartão "Conexão em segundo plano" para isentar o app da otimização de
+  bateria (botão "Manter sempre ativo", com confirmação do sistema), e
+  se o app for arrastado dos Recentes o serviço reinicia sozinho em
+  1 segundo. Sem a isenção de bateria, a HyperOS pode cortar a conexão
+  quando o app sai do foco.
 - **Código de pareamento** completo na tela, com botão para copiar a chave e
   QR code para parear.
 - Paleta roxo claro: fundo lavanda, cartões brancos e roxo como cor de ação.

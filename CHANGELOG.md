@@ -5,7 +5,17 @@ All notable changes to Muse Phone Bridge.
 ## [Unreleased] — Fase 0 da assistência remota (2026-12-08)
 
 ### Added
-- Ícone do Muse nas notificações: o "i" azul genérico virou um ícone
+- Conexão mantida em segundo plano (a HyperOS cortava a conexão quando
+  o app saía do foco): o RelayService segura um WakeLock parcial
+  ("MuseBridge:relay", não referenciado, liberado no onDestroy); a aba
+  Início ganhou o cartão "Conexão em segundo plano", que mostra
+  "Protegido contra economia de bateria: sim/não" e o botão "Manter
+  sempre ativo", que abre o diálogo do sistema para isentar o app da
+  otimização de bateria (avisa que pode gastar um pouco mais de
+  bateria); e, ao arrastar o app dos Recentes, o onTaskRemoved agenda
+  um alarme de 1 s que dispara um BroadcastReceiver e reinicia o
+  serviço sozinho. Permissões novas: WAKE_LOCK e
+  REQUEST_IGNORE_BATTERY_OPTIMIZATIONS.
   do Muse (mascote com a pasta, em branco sobre transparente) e o
   mascote colorido aparece como ícone grande da notificação.
 - Animação do Muse trabalhando: enquanto o Muse executa um comando,
