@@ -565,8 +565,12 @@ class MuseAssistService : AccessibilityService() {
         for (w in wins) {
             try {
                 val type = w.type
-                val isOverlayType = type == AccessibilityWindowInfo.TYPE_APPLICATION_OVERLAY ||
-                    type == AccessibilityWindowInfo.TYPE_SYSTEM_ALERT ||
+                // AccessibilityWindowInfo só conhece TYPE_SYSTEM (que cobre
+                // janelas de sistema/alerta/overlay) e
+                // TYPE_ACCESSIBILITY_OVERLAY; as constantes
+                // TYPE_APPLICATION_OVERLAY/TYPE_SYSTEM_ALERT são de
+                // WindowManager.LayoutParams e nunca aparecem aqui.
+                val isOverlayType = type == AccessibilityWindowInfo.TYPE_SYSTEM ||
                     type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
                 val root = try {
                     w.root
