@@ -271,7 +271,10 @@ sozinho; ele só abre a tela certa.
   bateria (botão "Manter sempre ativo", com confirmação do sistema), e
   se o app for arrastado dos Recentes o serviço reinicia sozinho em
   1 segundo. Sem a isenção de bateria, a HyperOS pode cortar a conexão
-  quando o app sai do foco.
+  quando o app sai do foco. Na notificação persistente há a ação
+  **Desligar**: ela fecha o serviço, cancela o reinício automático,
+  tira o app dos Recentes e limpa o processo da memória — ao reabrir o
+  app, a conexão volta normalmente.
 - **Código de pareamento** completo na tela, com botão para copiar a chave e
   QR code para parear.
 - Paleta roxo claro: fundo lavanda, cartões brancos e roxo como cor de ação.

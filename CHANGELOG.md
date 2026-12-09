@@ -58,6 +58,13 @@ All notable changes to Muse Phone Bridge.
   no celular real**.
 - Instruções ao Muse v7, com as regras da assistência remota —
   **verificado no working tree, 2026-12-08**.
+- Ação **Desligar** na notificação persistente do Bridge: fecha o
+  serviço (close limpo no relay, presença vira offline), cancela o
+  alarme de reinício, tira o app dos Recentes e mata o processo para
+  limpar a memória. É uma ação explícita do usuário, então o
+  START_STICKY e o alarme não a desfazem; ao reabrir o app, tudo
+  volta a funcionar normalmente — **implementado, a testar no
+  celular real**.
 - Documentação: seção "Assistência remota" no README, 20 testes
   obrigatórios do §4.6 (+ 3 do indicador de toque) no
   `docs/TEST_CHECKLIST.md` e atualização do checklist de lançamento
