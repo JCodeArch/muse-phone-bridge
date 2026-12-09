@@ -12,6 +12,12 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- WakeLock parcial do RelayService: mantém a CPU acordada no Doze
+         para o socket do relay não morrer quando o app sai do foco. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Diálogo do sistema para isentar o app da otimização de bateria
+         (botão "Manter sempre ativo" na aba Início). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:allowBackup="false"
@@ -35,6 +41,12 @@
             android:name=".RelayService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Reinício do RelayService quando o app é arrastado dos
+             Recentes: o onTaskRemoved agenda um alarme que dispara
+             este receiver, que religa o serviço. -->
+        <receiver
+            android:name=".RestartReceiver"
+            android:exported="false" />
         <provider
             android:name=".MuseBridgeProvider"
             android:authorities="com.jonathas.musebridge"
