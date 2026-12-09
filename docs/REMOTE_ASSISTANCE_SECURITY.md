@@ -503,10 +503,33 @@ Respostas às perguntas do §6, dadas no chat:
       NÃO existe por decisão do usuário (§8); os controles
       compensatórios são: sessão só com toque físico, blocklists duras,
       objetivo declarado no chat, expiração/idle/PARAR. A aplicação
-      desses controles nos comandos de assistência vem nas Fases 1–4.
+      desses controles nos comandos de assistência foi implementada
+      nas Fases 1–4 (2026-12-08, ver item abaixo) — falta o teste no
+      celular real.
 - [x] V-A–V-J corrigidos — Fase 0 (ver §10).
+- [x] Fases 1–4 — implementadas em 2026-12-08 (commit local; build
+      e teste no celular real pendentes). Detalhe por item:
+      - [x] Serviço de acessibilidade + config XML + manifest (Fase 1)
+      - [x] Sessão (`AssistSession`): expiração/idle/cooldown/limites
+            (Fase 1) — a aba Ajuda chama `AssistSession.start(context,
+            goal)` / `AssistSession.end("user_stop")` (assinatura
+            conferida e corrigida na reconciliação)
+      - [x] Validador pré-ação + redação de dumps (Fase 2)
+      - [x] Banner + notificação persistente + PARAR (Fase 2)
+      - [x] Comandos assist_* no relay + `muse_relay_assist.py` (Fase 3)
+            — HMAC da sessão e JSON canônico conferidos nos dois lados
+            (teste de equivalência byte a byte, 2026-12-08)
+      - [x] Aba "Ajuda" + fluxo de ativação guiado (Fase 4) — 2026-12-08:
+            `MainActivity.kt` + `activity_main.xml` (status do serviço
+            lido de `Settings.Secure`, campo de objetivo, botões
+            Iniciar/Parar e atalhos para as telas do sistema)
+      - [x] Indicador de toque (círculo com ponto, ~400 ms antes) (Fase 4)
+      - [x] Instruções v7 (Fases 1–4) — 2026-12-08: `muse_instructions.txt`
+            em v7. A função fica ativa de fato quando o build com todos
+            os itens acima estiver instalado no celular.
 - [ ] Ativação testada no POCO (restricted settings)
-- [ ] 20 testes do §4.6 executados e registrados
+- [ ] 20 testes do §4.6 + 3 do indicador de toque executados e
+      registrados (ver `docs/TEST_CHECKLIST.md`, seção 8)
 - [x] Instruções v5 + README atualizados — feito na Fase 0 (v5).
 - [x] Jonathas respondeu Q1–Q7 (2026-12-08 11:40; ver §8 — inclui o
       desvio da allowlist e seus controles compensatórios)
