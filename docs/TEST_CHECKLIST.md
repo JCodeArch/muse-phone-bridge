@@ -127,6 +127,16 @@ Os 20 testes obrigatórios do §4.6 de
 Nenhum foi executado ainda — o build com a função ainda não existe.
 Marque `[x]` com data e resultado ao executar.
 
+> **Achado em 2026-12-09 (T1, parcial):** no POCO, o serviço aparece
+> como "Ativado" em Configurações → Acessibilidade → Apps baixados,
+> mas a aba Ajuda mostrava "Serviço de acessibilidade: inativo" e o
+> botão de iniciar recusava. Causa: `isAssistServiceEnabled()` comparava
+> a entrada de `ENABLED_ACCESSIBILITY_SERVICES` com o nome curto
+> `.MuseAssistService`, e o Android grava o nome completo da classe.
+> Corrigido para `AccessibilityManager.getEnabledAccessibilityServiceList()`
+> (ver CHANGELOG, Fixed). T1 só estará completo quando a aba Ajuda
+> mostrar "ativo" no celular real com o build corrigido instalado.
+
 Legenda de onde cada teste pode ser feito:
 - **celular real** — só dá para executar no POCO, com o APK instalado.
 - **sem celular** — dá para verificar sem o aparelho (código, Worker,
