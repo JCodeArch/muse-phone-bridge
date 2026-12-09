@@ -1,5 +1,6 @@
 package com.jonathas.musebridge
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -189,13 +190,21 @@ class MainActivity : AppCompatActivity() {
      *  morrer no meio da sessão); as prefs só guardam o resumo da
      *  última sessão encerrada. */
     private fun isAssistServiceEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(
-            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        // A lista vem separada por ":" e cada entrada é o nome do
-        // componente, ex.: com.jonathas.musebridge/.MuseAssistService
-        return enabled.split(":").any {
-            it == "com.jonathas.musebridge/.MuseAssistService"
+        // Checagem antiga (builds #160/#163) lia
+        // Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES e comparava
+        // cada entrada com "com.jonathas.musebridge/.MuseAssistService",
+        // mas o Android grava o nome completo da classe
+        // ("com.jonathas.musebridge/com.jonathas.musebridge.MuseAssistService"),
+        // então a comparação nunca batia: a aba Ajuda sempre mostrava
+        // "inativo" e o botão de iniciar recusava, mesmo com o serviço
+        // ligado nas Configurações. A API do AccessibilityManager
+        // resolve o nome do componente do jeito certo.
+        val am = getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager
+        return am.getEnabledAccessibilityServiceList(
+            AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+        ).any {
+            it.resolveInfo.serviceInfo.packageName == packageName &&
+                it.resolveInfo.serviceInfo.name.endsWith("MuseAssistService")
         }
     }
 
