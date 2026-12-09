@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Layout de app de verdade: sem rolagem, uma tela por vez e uma barra
-     de navegação com botões embaixo (Início, Chave, Arquivos, Drive).
+     de navegação com botões embaixo (Início, Chave, Arquivos, Drive, Ajuda).
+     A aba Ajuda rola por dentro, porque o guia de ativação não cabe numa
+     tela só; as outras quatro continuam sem rolagem.
      Paleta roxo claro: fundo lavanda #EDE7F6, cartões brancos com texto
      escuro explícito, roxo #7E57C2 como cor de ação, texto dos botões branco. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -640,6 +642,285 @@
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/sectionHelp"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <!-- A aba Ajuda tem mais conteúdo que as outras (guia de
+             ativação em 3 passos + sessão), então rola por dentro da
+             seção; a barra de navegação continua fixa embaixo. -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:cardBackgroundColor="#FFFFFF"
+            app:cardCornerRadius="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:drawableStart="@drawable/ic_muse_notification"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#7E57C2"
+                    android:text="Ajuda do Muse na tela"
+                    android:textColor="#2D2338"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/assistServiceDot"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="●"
+                        android:textColor="#D32F2F"
+                        android:textSize="20sp" />
+
+                    <TextView
+                        android:id="@+id/assistServiceStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="Serviço de acessibilidade: inativo"
+                        android:textColor="#2D2338"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/assistServiceHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Sem o serviço ativo, o Muse não consegue ver a tela nem tocar nela. Siga o guia abaixo para ativar (só precisa fazer uma vez)."
+                    android:textColor="#6E6480"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/openAppSettingsButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Abrir configurações do app"
+                    android:textColor="#7E57C2"
+                    app:backgroundTint="#EFEAF7" />
+
+                <Button
+                    android:id="@+id/openAccessibilityButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Abrir Acessibilidade"
+                    android:textColor="#7E57C2"
+                    app:backgroundTint="#EFEAF7" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:cardBackgroundColor="#FFFFFF"
+            app:cardCornerRadius="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Como ativar (só precisa fazer uma vez)"
+                    android:textColor="#2D2338"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="1 — Liberar configurações restritas: abra Configurações → Apps → Muse Bridge → menu ⋮ → “Permitir configurações restritas” → autentique com digital ou PIN. O Android bloqueia essa opção em apps instalados fora da Play Store até você liberar."
+                    android:textColor="#2D2338"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="2 — Ativar o serviço: abra Configurações → Acessibilidade → Muse Bridge → ligue o serviço."
+                    android:textColor="#2D2338"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="3 — Volte aqui e toque em “Iniciar ajuda do Muse”."
+                    android:textColor="#2D2338"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Se desinstalar o app, a ativação se perde e é preciso refazer os 3 passos. Atualizar por cima mantém tudo."
+                    android:textColor="#6E6480"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:cardBackgroundColor="#FFFFFF"
+            app:cardCornerRadius="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Sessão de ajuda"
+                    android:textColor="#2D2338"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="A sessão só começa com o seu toque aqui no celular, dura 15 minutos e você pode parar a qualquer momento."
+                    android:textColor="#6E6480"
+                    android:textSize="13sp" />
+
+                <EditText
+                    android:id="@+id/assistGoalInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="#EFEAF7"
+                    android:hint="O que o Muse vai fazer? Ex.: configurar o Wi-Fi do emulador"
+                    android:imeOptions="actionDone"
+                    android:inputType="text"
+                    android:padding="10dp"
+                    android:textColor="#2D2338"
+                    android:textColorHint="#6E6480"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/assistRemainingText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Tempo restante: —"
+                    android:textColor="#7E57C2"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/assistSessionGoal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="#2D2338"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/assistStartButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:drawableStart="@drawable/ic_muse_notification"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="#FFFFFF"
+                    android:text="Iniciar ajuda do Muse"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    app:backgroundTint="#7E57C2" />
+
+                <Button
+                    android:id="@+id/assistStopButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Parar"
+                    android:textColor="#B3261E"
+                    android:textSize="15sp"
+                    android:visibility="gone"
+                    app:backgroundTint="#FFFFFF" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="10dp"
+            app:cardBackgroundColor="#FFFFFF"
+            app:cardCornerRadius="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Última sessão"
+                    android:textColor="#2D2338"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/assistLastSummary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Nenhuma sessão de ajuda ainda."
+                    android:textColor="#6E6480"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+            </LinearLayout>
+        </ScrollView>
+    </LinearLayout>
+
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
@@ -753,6 +1034,33 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Drive"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/tabHelp"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp">
+
+            <ImageView
+                android:id="@+id/tabHelpIcon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_muse_notification" />
+
+            <TextView
+                android:id="@+id/tabHelpLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Ajuda"
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
