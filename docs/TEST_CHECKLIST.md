@@ -67,6 +67,10 @@ Legenda: ✅ passou · ❌ falhou · ⚠️ intermitente · ⏳ pendente
       "Manter sempre ativo" e confirmar no diálogo do sistema
 - [ ] Arrastar o app dos Recentes reinicia o serviço sozinho: a
       conexão volta em ~1 s, sem reabrir o app
+- [ ] Ação "Desligar" na notificação persistente: o app some dos
+      Recentes, a presença vira offline e o Histórico registra
+      "Bridge desligado pelo usuário"; ao reabrir o app, a conexão
+      volta normalmente (o desligamento não é desfeito sozinho)
 
 ## Resultados — build #132 (2026-12-08)
 
