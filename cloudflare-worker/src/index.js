@@ -7,10 +7,16 @@
 // Security: a room accepts at most ONE "muse" peer at a time. A
 // second hello with role "muse" is rejected (V-G): without this, a
 // second muse would overwrite the first in the role map and start
-// receiving its replies. Note the stale-socket caveat: if the first
-// muse's socket died without a clean close, the room still holds it
-// until the close is delivered; a legitimate reconnect may be
-// rejected once and should retry (the Muse scripts already do).
+// receiving its replies. Stale-socket caveat, fixed 2026-12-08: if
+// the first muse's socket died without a clean close, the room held
+// it forever (webSocketClose never fires for a half-dead socket) and
+// every legitimate reconnect was refused. Now a muse socket that has
+// been silent for over STALE_MUSE_MS is evicted when a new muse hello
+// arrives — a live muse sends a blob at least every ~31 s, so it can
+// never be evicted by mistake, and only the token holder can hello
+// in the first place.
+
+const STALE_MUSE_MS = 60_000; // silence after which a muse socket counts as dead
 //
 // Presence (reconnect notification): the phone also sends a
 // non-secret watch_id in its hello. The token room keeps a presence
@@ -36,6 +42,7 @@ export class RelayRoom {
     this.state = state;
     this.env = env;
     this.sockets = new Map(); // role -> WebSocket
+    this.lastSeen = new Map(); // role -> ms of the last message on that socket
     this.watchId = null;
     // After hibernation the DO instance is recreated but its sockets
     // survive: restore the role map from the persisted attachments,
@@ -46,6 +53,9 @@ export class RelayRoom {
       const att = ws.deserializeAttachment();
       if (att?.role) {
         this.sockets.set(att.role, ws);
+        // Restored sockets count as just seen: only real silence
+        // past STALE_MUSE_MS may evict them.
+        this.lastSeen.set(att.role, Date.now());
         if (att.role === "phone" && validWatchId(att.watchId)) {
           this.watchId = att.watchId;
         }
@@ -131,11 +141,22 @@ export class RelayRoom {
       if (msg.role !== "muse" && msg.role !== "phone") { ws.close(1008, "bad hello"); return; }
       // One "muse" per room (V-G): a second muse would overwrite the
       // first in the role map and hijack its replies. The same socket
-      // re-saying hello (heartbeat re-register) is fine.
+      // re-saying hello (heartbeat re-register) is fine. A muse
+      // socket silent for over STALE_MUSE_MS is dead (its close never
+      // arrived): evict it so a legitimate reconnect is not refused
+      // forever; a live muse is never silent that long.
       if (msg.role === "muse" && this.sockets.has("muse") && this.sockets.get("muse") !== ws) {
-        ws.send(JSON.stringify({ type: "error", error: "muse already connected" }));
-        ws.close(1008, "muse already connected");
-        return;
+        const old = this.sockets.get("muse");
+        const silentMs = Date.now() - (this.lastSeen.get("muse") || 0);
+        if (silentMs > STALE_MUSE_MS) {
+          try { old.close(1008, "stale muse evicted"); } catch { /* already gone */ }
+          this.sockets.delete("muse");
+          this.lastSeen.delete("muse");
+        } else {
+          ws.send(JSON.stringify({ type: "error", error: "muse already connected" }));
+          ws.close(1008, "muse already connected");
+          return;
+        }
       }
       // The phone sends a non-secret watch_id (a random UUID) so its
       // presence can be checked without the pairing token. Missing
@@ -146,6 +167,7 @@ export class RelayRoom {
       if (msg.role === "phone" && watchId) this.watchId = watchId;
       ws.serializeAttachment({ role: msg.role, watchId });
       this.sockets.set(msg.role, ws);
+      this.lastSeen.set(msg.role, Date.now());
       ws.send(JSON.stringify({ type: "hello-ok" }));
       if (msg.role === "muse") this.sendTo("phone", { type: "peer-online" });
       if (msg.role === "phone") {
@@ -158,7 +180,10 @@ export class RelayRoom {
     }
     if (msg.type === "ping") {
       const role = ws.deserializeAttachment()?.role;
-      if (role) this.sockets.set(role, ws);
+      if (role) {
+        this.sockets.set(role, ws);
+        this.lastSeen.set(role, Date.now());
+      }
       // Heartbeat refreshes the presence record, so a phone that is
       // alive never looks stale.
       if (role === "phone") this.updatePresence(true);
@@ -168,6 +193,7 @@ export class RelayRoom {
       const role = ws.deserializeAttachment()?.role;
       if (!role) { ws.close(1008, "no hello"); return; }
       this.sockets.set(role, ws);
+      this.lastSeen.set(role, Date.now());
       const other = this.sockets.get(role === "muse" ? "phone" : "muse");
       if (other) other.send(JSON.stringify({ type: "blob", device_id: msg.device_id, data: msg.data }));
       else ws.send(JSON.stringify({ type: "peer-offline" }));
@@ -180,6 +206,7 @@ export class RelayRoom {
     const role = ws.deserializeAttachment()?.role;
     if (role && this.sockets.get(role) === ws) {
       this.sockets.delete(role);
+      this.lastSeen.delete(role);
       if (role === "muse") this.sendTo("phone", { type: "peer-offline" });
       if (role === "phone") this.updatePresence(false);
     }
