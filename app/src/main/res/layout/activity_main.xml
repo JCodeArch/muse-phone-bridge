@@ -223,6 +223,55 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:text="Conexão em segundo plano"
+                    android:textColor="#2D2338"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/batteryOptText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Protegido contra economia de bateria: verificando..."
+                    android:textColor="#6E6480"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Sem essa proteção, o celular pode cortar a conexão quando o app sai do foco. Manter ativo pode gastar um pouco mais de bateria."
+                    android:textColor="#6E6480"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/keepAliveButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Manter sempre ativo"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#7E57C2" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:cardBackgroundColor="#FFFFFF"
+            app:cardCornerRadius="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
                     android:text="Histórico"
                     android:textColor="#2D2338"
                     android:textSize="16sp"
