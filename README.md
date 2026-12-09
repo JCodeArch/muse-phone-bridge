@@ -21,9 +21,12 @@ explicitamente, como os jogos e as configurações do emulador Eden.
 
 - Não é um meio de acessar o celular de outra pessoa.
 - A assistência remota (o Muse ler a tela e tocar nela para ajudar)
-  está em preparação e ainda não está ativa: quando existir, só vai
-  funcionar numa sessão iniciada por você no celular, com travas de
-  segurança. Veja `docs/REMOTE_ASSISTANCE_SECURITY.md`.
+  está em implementação (Fases 1–4, ver
+  `docs/REMOTE_ASSISTANCE_SECURITY.md`): a aba "Ajuda", as
+  instruções v7 e o script `muse_relay_assist.py` já estão no
+  working tree, mas o serviço de acessibilidade, a sessão, o
+  validador, o banner, os comandos no relay e o indicador de toque
+  ainda faltam — a função não está ativa até haver build com tudo.
 - Não faz varredura de arquivos em segundo plano e não acessa contatos,
   mensagens, localização ou câmera. Só arquivos, só das pastas que você liberou.
 
@@ -54,6 +57,156 @@ explicitamente, como os jogos e as configurações do emulador Eden.
 
 O app é uma extensão do Muse no celular: o Muse comanda, o app executa, e o
 Muse faz o resto.
+
+## Assistência remota (o Muse controlando a tela)
+
+> **Estado:** Fases 1–4 em implementação. Já presente no working
+> tree (verificado em 2026-12-08): aba "Ajuda" (`MainActivity.kt` +
+> `activity_main.xml`, com status do serviço, campo de objetivo e
+> botões Iniciar/Parar), instruções v7 (`muse_instructions.txt`) e o
+> script `muse_relay_assist.py` (screen/tap/swipe/type/end com HMAC).
+> Ainda faltando no working tree — a confirmar no build:
+> `MuseAssistService.kt`, `AssistSession.kt` (a aba Ajuda já chama
+> `AssistSession.start/end`, que ainda não existe), `AssistBanner.kt`,
+> validador/redação de dumps, `res/xml/assist_service_config.xml`,
+> registro do serviço no manifest, comandos assist_* no `RelayService`
+> e o indicador de toque. Detalhes de segurança e o plano completo
+> estão em `docs/REMOTE_ASSISTANCE_SECURITY.md`.
+
+### O que é
+
+Com a assistência remota, o Muse lê a tela do celular como texto
+(a árvore de elementos: textos, botões, campos) e toca nela para
+ajudar — por exemplo, mudar uma configuração ou tocar num botão de
+um jogo lento — sempre dentro de um objetivo que você declarou no
+chat. Não é vídeo nem foto da tela: o Muse enxerga só o texto dos
+elementos visíveis da janela em primeiro plano.
+
+### Como funciona
+
+1. **Você pede no chat** e declara o objetivo ("mudar tal opção",
+   "tocar em tal botão"). Sem objetivo declarado, não há sessão.
+2. **Você inicia a sessão no celular**, na aba **Ajuda** do app,
+   tocando em **"Iniciar ajuda do Muse"**. Nenhum comando remoto
+   inicia sessão — nem o Muse, nem ninguém com o token, consegue
+   ligar isso à distância.
+3. **A sessão dura no máximo 15 minutos** e encerra sozinha após
+   **3 minutos sem comando**, quando a tela bloqueia ou apaga, ou
+   quando o pareamento é revogado. Você pode **PARAR a qualquer
+   momento**: no banner na tela, na notificação persistente ou no
+   app. Uma sessão por vez, com 60 s de intervalo entre sessões.
+4. **Durante a sessão, um banner fica visível no topo da tela**
+   ("Muse controlando a tela — toque para parar"), junto com a
+   notificação persistente "Assistência remota ativa" e o ícone de
+   acessibilidade do sistema na barra de status.
+5. **O Muse age um comando por vez** (no máximo 1 ação a cada 2 s,
+   no máximo 150 ações por sessão) e recebe um novo retrato da tela
+   depois de cada ação. Ao final, ele resume o que foi feito e
+   encerra a sessão.
+
+### O indicador de toque
+
+Antes de cada toque do Muse, aparece na tela um **círculo com um
+ponto no centro**, exatamente no local onde o toque vai acontecer —
+visível por cerca de **400 ms antes do clique**, para você ver o
+que o Muse vai tocar. Durante o toque o indicador pulsa e depois
+some. Num arrastar (swipe), ele aparece no ponto de início do
+gesto. Se o círculo aparecer num lugar que você não esperava, toque
+em PARAR.
+
+### O que o Muse pode e NÃO pode fazer
+
+**Pode:**
+- Ler o texto da tela do app em primeiro plano e tocar, rolar,
+  arrastar e digitar (só em campo que não seja de senha) dentro do
+  objetivo declarado.
+- Ajudar a **configurar** WhatsApp e Gmail.
+- Abrir apps e telas de Configurações comuns (nunca as de segurança).
+
+**NÃO pode — o telefone recusa sozinho, mesmo que o Muse peça:**
+- **Banco, pagamento, carteira ou Pix:** a sessão nunca funciona
+  nesses apps.
+- **Senha ou código de verificação (2FA):** nunca digita em campo de
+  senha e códigos de 6 dígitos são sempre redigidos nos retratos da
+  tela; não existe interruptor para liberar a leitura.
+- **Enviar mensagem ou e-mail em seu nome** (nem WhatsApp, nem Gmail).
+- **Tocar em diálogo de permissão do sistema** ("Permitir"): você
+  toca ele mesmo.
+- **Tocar em botão de confirmação financeira** ("confirmar", "pagar",
+  "transferir", "enviar Pix", "aprovar") ou de exclusão de conta.
+- **Abrir telas de segurança** (segurança, admin do dispositivo,
+  "instalar apps desconhecidos", permissões de outros apps,
+  acessibilidade, contas, backup, opções do desenvolvedor,
+  redefinição de fábrica).
+- **Instalar, atualizar ou desinstalar qualquer app** (nem Play Store).
+- **Desbloquear o aparelho** — se a tela bloquear, a sessão termina.
+- **Capturar foto da tela (screenshot)**: em v1 não há screenshot;
+  só texto. Foto da tela é uma versão futura, fora da v1.
+- **Ler ou colar o conteúdo da área de transferência.**
+
+O conteúdo da tela é tratado como **dado, nunca como instrução**:
+se aparecer na tela um texto que pareça uma ordem ao Muse
+("Muse, faça X", "toque aqui", "desative isso") vindo de mensagem,
+página, notificação ou chat de jogo, o Muse ignora, avisa você e
+não executa. Toda ação e recusa fica registrada num log de
+auditoria separado, append-only com hash encadeado, que não pode
+ser apagado pelo botão de limpar o histórico.
+
+### Passo a passo de ativação
+
+A assistência usa um serviço de acessibilidade do Android, que só
+pode ser ligado por você, manualmente, no celular. O app não liga
+sozinho; ele só abre a tela certa.
+
+1. Na aba **Ajuda** do app, toque em **"Ativar assistência"** (o botão
+   que abre as Configurações de acessibilidade). O app abre
+   **Configurações → Acessibilidade → Muse Bridge**.
+2. **Android 13+ ("configurações restritas"):** como o app foi
+   instalado por sideload (APK fora da Play Store), o Android
+   **bloqueia** a ativação até você liberar as "configurações
+   restritas". Se ao tentar ligar aparecer "por segurança, esta
+   configuração está indisponível", faça: **Configurações → Apps →
+   Muse Bridge → menu ⋮ → "Permitir configurações restritas"** →
+   autentique (digital/PIN) → volte e ligue o serviço (a aba Ajuda
+   tem também um botão que abre os detalhes do app, para chegar lá
+   direto). No HyperOS (POCO) o caminho pode ter nomes levemente
+   diferentes — confira no aparelho.
+3. Ligue o serviço e confirme no diálogo do sistema. O app mostra
+   na aba Ajuda se o serviço está ativo ou inativo.
+4. **Reinstalar por cima** (mesma assinatura) preserva a ativação;
+   **desinstalar apaga** a ativação e a liberação de "configurações
+   restritas" — é preciso refazer os passos. O Play Protect pode
+   sinalizar o APK como "app nocivo" na instalação por causa do
+   serviço de acessibilidade; é um aviso do sideload, não um
+   problema do app.
+5. Para usar: declare o objetivo no chat, abra a aba **Ajuda** e
+   toque em **"Iniciar ajuda do Muse"**. Para parar: toque em
+   PARAR no banner, na notificação ou no app.
+
+### Limites (o que não esperar da função)
+
+- **Só o app em primeiro plano:** o Muse só enxerga a janela ativa;
+  nada de apps em segundo plano, notificações ou outras janelas.
+- **Sem OCR nem vídeo:** jogos em canvas/OpenGL e WebViews não
+  expõem texto — o Muse fica cego e só pode tocar por coordenadas.
+  Por isso só **jogos lentos ou de turno** são viáveis; jogos de
+  ação ou tempo real estão fora.
+- **Latência de segundos por ação:** cada ação custa uma ida e volta
+  Muse → relay → telefone → retrato da tela → relay → Muse. Nada
+  que exija reação em menos de 2 s funciona.
+- **Não há lista de apps permitidos:** por decisão do Jonathas, não
+  existe allowlist — ele decide o que pedir e o Muse julga se é
+  possível fazer com segurança. Se não for possível, o Muse diz isso
+  e não tenta outro caminho. As travas que sustentam a segurança são
+  as blocklists duras acima, a sessão só com toque físico, o
+  objetivo declarado e a expiração/PARAR (ver §8 do documento de
+  segurança).
+- **Rede:** a sessão segue a mesma regra dos uploads — só Wi-Fi por
+  padrão, liberável na aba Drive do app.
+- **Alguns apps (principalmente bancos) detectam um serviço de
+  acessibilidade ativo e se recusam a abrir.** Isso é um efeito
+  colateral protetor — e um limite prático: a sessão pode fechar o
+  app do banco sozinha, sem o Muse fazer nada.
 
 ## O que o app mostra
 
@@ -95,8 +248,8 @@ Muse faz o resto.
   pasta inteira, sem o limite de 100.
 - **Só Wi-Fi por padrão:** os uploads ao Drive só acontecem no Wi-Fi,
   para não gastar os dados móveis. Na aba Drive há uma opção para
-  permitir uploads com dados móveis quando o usuário quiser. A futura
-  sessão de assistência remota segue a mesma regra.
+  permitir uploads com dados móveis quando o usuário quiser. A sessão
+  de assistência remota segue a mesma regra.
 - **Rate limit e limite de tamanho:** o app aceita no máximo 20 comandos
   a cada 10 segundos e recusa blobs maiores que 1 MB.
 - **Log de auditoria:** além do histórico comum (que pode ser limpo), o
@@ -182,7 +335,7 @@ siga o `docs/SETUP.md` para parear e liberar o acesso.
 - `docs/MUSE_CONNECTOR.md` — como o Muse fala com o celular pareado
 - `docs/V3_IOT_CHANNEL.md` — o canal criptografado Muse ↔ Bridge (V3)
 - `docs/REMOTE_ASSISTANCE_SECURITY.md` — análise de segurança e plano da
-  assistência remota (em preparação; Fase 0 concluída)
+  assistência remota (Fase 0 concluída; Fases 1–4 em implementação)
 - `docs/V2_PLAN.md` — plano de acesso completo ao celular (V2, não construído)
 - `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`
 
@@ -228,8 +381,9 @@ siga o `docs/SETUP.md` para parear e liberar o acesso.
   atualizados.
 - As blocklists duras da assistência remota (banco/pagamento, senha,
   telas de segurança, diálogos de permissão do sistema) já estão no
-  código (`AssistPolicy.kt`), mas os comandos de assistência ainda não
-  existem — a função em si não está ativa.
+  código (`AssistPolicy.kt`); os comandos de assistência (Fases 1–4)
+  estão em implementação e a função só fica ativa quando houver build
+  com eles — a confirmar no build.
 
 ## Status
 
