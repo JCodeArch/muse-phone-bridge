@@ -104,7 +104,10 @@ Muse faz o resto.
   encadeado, que registra trocas de chaves, recusas e falhas — apagar
   uma entrada quebra a cadeia e o app detecta.
 - **Notificação** toda vez que o Muse se conecta ao relay, e quando um
-  upload ao Drive termina ou falha.
+  upload ao Drive termina ou falha. O ícone da notificação é o mascote
+  do Muse, e o mascote colorido aparece como ícone grande.
+- **Muse trabalhando:** enquanto o Muse executa um comando, a aba Início
+  mostra o mascote balançando com o texto "Muse trabalhando…".
 - **Comemoração aleatória** quando uma tarefa termina (upload ao Drive
   ou envio ao Muse): o mascote do Muse solta fogos, dança, pula de
   alegria ou gira, com confetes, por pouco mais de 2 segundos.

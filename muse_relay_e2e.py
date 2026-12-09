@@ -159,6 +159,16 @@ class E2EChannel:
             return None
 
 
+class PeerOfflineError(RuntimeError):
+    """O Worker avisou que o celular saiu da sala (peer-offline).
+    Antes esse aviso era ignorado e a espera so acabava no timeout
+    do socket (30 s por comando); agora quem espera pode falhar
+    rapido, reconectar e tentar de novo, em vez de falar com um
+    socket morto."""
+
+    pass
+
+
 class RelayConnection:
     """A relay WebSocket where every command/result is E2E-encrypted.
     Performs the ECDH handshake on connect; send()/recv_obj() deal in
@@ -186,6 +196,8 @@ class RelayConnection:
         deadline = time.time() + timeout
         while time.time() < deadline:
             msg = json.loads(self.ws.recv())
+            if msg.get("type") == "peer-offline":
+                raise PeerOfflineError("phone saiu da sala durante o handshake")
             if msg.get("type") != "blob":
                 continue
             raw = b64d(msg["data"])
@@ -219,6 +231,8 @@ class RelayConnection:
         and the wait continues."""
         while True:
             msg = json.loads(self.ws.recv())
+            if msg.get("type") == "peer-offline":
+                raise PeerOfflineError("phone saiu da sala")
             if msg.get("type") != "blob":
                 continue
             raw = b64d(msg["data"])

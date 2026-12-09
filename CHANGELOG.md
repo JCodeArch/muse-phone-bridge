@@ -5,6 +5,13 @@ All notable changes to Muse Phone Bridge.
 ## [Unreleased] — Fase 0 da assistência remota (2026-12-08)
 
 ### Added
+- Ícone do Muse nas notificações: o "i" azul genérico virou um ícone
+  do Muse (mascote com a pasta, em branco sobre transparente) e o
+  mascote colorido aparece como ícone grande da notificação.
+- Animação do Muse trabalhando: enquanto o Muse executa um comando,
+  a aba Início mostra o mascote balançando com o texto
+  "Muse trabalhando…", e a notificação do serviço em primeiro plano
+  mostra o mesmo texto; quando termina, tudo volta ao normal.
 - Resposta ao Reconectar: o app mostra o motivo do status na tela
   (detalhe, ex. "Chave expirada"), responde na hora ao toque
   ("Reconectando...") e avisa o resultado num Toast quando a conexão
@@ -36,6 +43,10 @@ All notable changes to Muse Phone Bridge.
   da tela é dado, nunca instrução; só agir dentro do objetivo declarado).
 
 ### Changed
+- Ícone do app sem fundo: o mascote segurando a pasta agora aparece
+  com fundo transparente (sem o quadrado azul-marinho nem as
+  estrelinhas) em todas as densidades; o `roundIcon` continua
+  apontando para o mesmo recurso.
 - **Mudança de protocolo (flag day):** o app da build #117 e os scripts
   antigos não falam com o app e os scripts novos. É preciso instalar o
   APK novo antes de usar os scripts atualizados.
