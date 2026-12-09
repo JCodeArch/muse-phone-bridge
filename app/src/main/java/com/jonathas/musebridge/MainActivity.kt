@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CompoundButton
@@ -175,7 +176,23 @@ class MainActivity : AppCompatActivity() {
         // Rede atual, mostrada na aba Drive.
         findViewById<TextView>(R.id.driveNetworkText)?.text =
             "Rede atual: ${currentNetworkLabel()}"
+        refreshBackgroundCard()
         refreshKeyExpiry()
+    }
+
+    /** Cartão de segundo plano: mostra se o app está isento da
+     *  otimização de bateria — sem ela, a HyperOS pode matar a
+     *  conexão quando o app sai do foco — e desliga o botão quando
+     *  já está protegido. */
+    private fun refreshBackgroundCard() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val exempt = pm.isIgnoringBatteryOptimizations(packageName)
+        findViewById<TextView>(R.id.batteryOptText).text =
+            "Protegido contra economia de bateria: " + if (exempt) "sim" else "não"
+        findViewById<Button>(R.id.keepAliveButton).apply {
+            isEnabled = !exempt
+            text = if (exempt) "Já protegido" else "Manter sempre ativo"
+        }
     }
 
     /** Para a animação de trabalho e devolve o mascote à pose normal. */
@@ -617,6 +634,14 @@ class MainActivity : AppCompatActivity() {
         refreshDriveSection()
         setupKeyExpirySpinner()
         refreshKeyExpiry()
+        // Manter sempre ativo: abre o diálogo do sistema para isentar
+        // o app da otimização de bateria, para a conexão sobreviver
+        // em segundo plano. O status é atualizado no refresh.
+        findViewById<Button>(R.id.keepAliveButton).setOnClickListener {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            intent.data = Uri.parse("package:$packageName")
+            startActivity(intent)
+        }
         findViewById<Button>(R.id.reconnectButton).setOnClickListener {
             stopService(Intent(this, RelayService::class.java))
             startForegroundService(Intent(this, RelayService::class.java))

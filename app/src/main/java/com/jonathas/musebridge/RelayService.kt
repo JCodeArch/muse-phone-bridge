@@ -3,11 +3,14 @@ package com.jonathas.musebridge
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 
 /**
  * Foreground service that keeps the relay connection alive even when
@@ -27,6 +30,13 @@ import android.os.Looper
 class RelayService : Service() {
 
     private var relayClient: RelayClient? = null
+    // WakeLock parcial: mantém a CPU acordada no Doze para o socket
+    // do relay não morrer quando o app sai do foco. A HyperOS mata
+    // apps em segundo plano mesmo com serviço em primeiro plano; sem
+    // ele, a conexão cai assim que o app deixa de ser a tela ativa.
+    // Não referenciado: adquirido uma vez no onCreate e liberado no
+    // onDestroy. O serviço vive enquanto o app está pareado.
+    private var wakeLock: PowerManager.WakeLock? = null
     // Canal E2E da conexão atual: chaves efêmeras por conexão, novas
     // a cada connect(). Ver CryptoChannel.
     private var crypto = CryptoChannel()
@@ -102,6 +112,19 @@ class RelayService : Service() {
                 .setContentText("Conectado ao Muse, aguardando comandos.")
                 .build()
         )
+        try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "MuseBridge:relay"
+            ).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            // Sem WakeLock o serviço tenta sozinho; a conexão pode
+            // cair no Doze, e a isenção de bateria cobre o resto.
+            wakeLock = null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -113,8 +136,35 @@ class RelayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) { /* já liberado */ }
+        wakeLock = null
         commandExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    /** O app foi arrastado dos Recentes: a HyperOS mata o processo
+     *  junto, então agenda o reinício do serviço 1 s depois por
+     *  alarme (que acorda o aparelho mesmo no Doze). O receiver
+     *  religa o RelayService e a conexão volta sozinha. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try {
+            val restartIntent = Intent(this, RestartReceiver::class.java)
+            val pending = PendingIntent.getBroadcast(
+                this, 0, restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarm = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
+            alarm.setExactAndAllowWhileIdle(
+                android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 1_000,
+                pending
+            )
+        } catch (_: Exception) {
+            // Sem alarme, o START_STICKY tenta o reinício sozinho.
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     /** Base das notificações do Bridge: ícone do Muse (pequeno,
