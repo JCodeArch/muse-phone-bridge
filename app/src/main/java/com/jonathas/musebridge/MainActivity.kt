@@ -54,6 +54,11 @@ class MainActivity : AppCompatActivity() {
     private var reconnectPending = false
     private var reconnectStartedAt = 0L
 
+    // Animação de trabalho: o mascote balança enquanto o Muse
+    // executa um comando; começa só na transição parado → trabalhando.
+    private var workingAnimator: android.animation.AnimatorSet? = null
+    private var workingAnimRunning = false
+
     private fun refreshRelayStatus() {
         val prefs = getSharedPreferences("relay_state", MODE_PRIVATE)
         val status = prefs.getString("status", "connecting") ?: "connecting"
@@ -111,6 +116,42 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.relayLastCommand).text =
             if (lastCommand != null) "Último comando: $lastCommand"
             else "Nenhum comando recebido ainda."
+        // Mascote trabalhando enquanto o Muse executa um comando.
+        val working = prefs.getBoolean("working", false)
+        val workingRow = findViewById<android.widget.LinearLayout>(R.id.workingRow)
+        val workingMascot = findViewById<android.widget.ImageView>(R.id.workingMascot)
+        if (working) {
+            workingRow.visibility = android.view.View.VISIBLE
+            if (!workingAnimRunning) {
+                workingAnimRunning = true
+                workingAnimator = android.animation.AnimatorSet().apply {
+                    playTogether(
+                        android.animation.ObjectAnimator.ofFloat(
+                            workingMascot, "rotation", 0f, -10f, 10f, -10f, 10f, 0f
+                        ).apply {
+                            duration = 1200
+                            repeatCount = android.animation.ValueAnimator.INFINITE
+                        },
+                        android.animation.ObjectAnimator.ofFloat(
+                            workingMascot, "scaleX", 1f, 1.1f, 1f
+                        ).apply {
+                            duration = 1200
+                            repeatCount = android.animation.ValueAnimator.INFINITE
+                        },
+                        android.animation.ObjectAnimator.ofFloat(
+                            workingMascot, "scaleY", 1f, 1.1f, 1f
+                        ).apply {
+                            duration = 1200
+                            repeatCount = android.animation.ValueAnimator.INFINITE
+                        }
+                    )
+                    start()
+                }
+            }
+        } else {
+            workingRow.visibility = android.view.View.GONE
+            stopWorkingAnimation()
+        }
         // Progresso da ação em andamento (upload ao Drive ou envio ao Muse).
         val progressVisible = prefs.getBoolean("progress_visible", false)
         val progressBar = findViewById<android.widget.ProgressBar>(R.id.actionProgressBar)
@@ -135,6 +176,19 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.driveNetworkText)?.text =
             "Rede atual: ${currentNetworkLabel()}"
         refreshKeyExpiry()
+    }
+
+    /** Para a animação de trabalho e devolve o mascote à pose normal. */
+    private fun stopWorkingAnimation() {
+        workingAnimator?.cancel()
+        workingAnimator = null
+        workingAnimRunning = false
+        findViewById<android.widget.ImageView>(R.id.workingMascot)?.apply {
+            clearAnimation()
+            rotation = 0f
+            scaleX = 1f
+            scaleY = 1f
+        }
     }
 
     private fun currentNetworkLabel(): String {
@@ -640,6 +694,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         statusHandler.removeCallbacks(statusPoller)
+        stopWorkingAnimation()
     }
 
     private fun refreshFolders() {

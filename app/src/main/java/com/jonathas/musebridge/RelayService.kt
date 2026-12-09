@@ -97,8 +97,7 @@ class RelayService : Service() {
         )
         startForeground(
             2,
-            Notification.Builder(this, "bridge_connection")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+            museNotification()
                 .setContentTitle("Muse Bridge")
                 .setContentText("Conectado ao Muse, aguardando comandos.")
                 .build()
@@ -118,6 +117,47 @@ class RelayService : Service() {
         super.onDestroy()
     }
 
+    /** Base das notificações do Bridge: ícone do Muse (pequeno,
+     *  branco sobre transparente) e o mascote colorido como ícone
+     *  grande, para a notificação ser reconhecível na tela de
+     *  bloqueio. O bitmap é decodificado uma vez e reutilizado. */
+    private val museLargeIcon: android.graphics.Bitmap? by lazy {
+        try {
+            android.graphics.BitmapFactory.decodeResource(
+                resources, R.mipmap.ic_launcher
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun museNotification(): Notification.Builder {
+        val builder = Notification.Builder(this, "bridge_connection")
+            .setSmallIcon(R.drawable.ic_muse_notification)
+            .setColor(android.graphics.Color.parseColor("#7E57C2"))
+        if (museLargeIcon != null) builder.setLargeIcon(museLargeIcon)
+        return builder
+    }
+
+    /** Marca em "relay_state" se o Muse está executando um comando,
+     *  para a MainActivity mostrar a animação de trabalho. A
+     *  notificação em primeiro plano também reflete o estado. */
+    private fun setWorking(working: Boolean) {
+        val prefs = getSharedPreferences("relay_state", MODE_PRIVATE)
+        prefs.edit().putBoolean("working", working).apply()
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val text = if (working) "Muse trabalhando…"
+        else prefs.getString("detail", null)
+            ?: "Conectado ao Muse, aguardando comandos."
+        manager.notify(
+            2,
+            museNotification()
+                .setContentTitle("Muse Bridge")
+                .setContentText(text)
+                .build()
+        )
+    }
+
     private fun setStatus(status: String, detail: String) {
         getSharedPreferences("relay_state", MODE_PRIVATE).edit()
             .putString("status", status)
@@ -127,8 +167,7 @@ class RelayService : Service() {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             2,
-            Notification.Builder(this, "bridge_connection")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+            museNotification()
                 .setContentTitle("Muse Bridge")
                 .setContentText(detail)
                 .build()
@@ -249,8 +288,7 @@ class RelayService : Service() {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             1,
-            Notification.Builder(this, "bridge_connection")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+            museNotification()
                 .setContentTitle("Muse Bridge")
                 .setContentText(text)
                 .setAutoCancel(true)
@@ -264,8 +302,7 @@ class RelayService : Service() {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             2,
-            Notification.Builder(this, "bridge_connection")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+            museNotification()
                 .setContentTitle(title)
                 .setContentText(text)
                 .setAutoCancel(true)
@@ -581,6 +618,10 @@ class RelayService : Service() {
                 )
                 return@execute
             }
+            // O Muse está trabalhando: a MainActivity mostra a
+            // animação até o comando terminar (o finally cobre
+            // todos os retornos antecipados daqui de dentro).
+            setWorking(true)
             try {
                 val cmd = org.json.JSONObject(plaintextJson)
                 val action = cmd.optString("cmd")
@@ -701,6 +742,8 @@ class RelayService : Service() {
                     .apply()
             } catch (e: Exception) {
                 setStatus("connected", "Erro no comando: ${e.message}")
+            } finally {
+                setWorking(false)
             }
         }
     }
