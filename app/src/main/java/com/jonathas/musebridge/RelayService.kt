@@ -1,5 +1,6 @@
 package com.jonathas.musebridge
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 
 /**
@@ -33,6 +35,9 @@ class RelayService : Service() {
         /** Ação da notificação PARAR: encerra a sessão de assistência
          *  remota (o PendingIntent volta para este serviço). */
         const val ACTION_STOP_ASSIST = "com.jonathas.musebridge.STOP_ASSIST"
+        /** Ação da notificação "Desligar": fecha o Bridge e limpa o
+         *  app da memória (o PendingIntent volta para este serviço). */
+        const val ACTION_STOP = "com.jonathas.musebridge.STOP"
     }
 
     private var relayClient: RelayClient? = null
@@ -143,10 +148,11 @@ class RelayService : Service() {
         )
         startForeground(
             2,
-            museNotification()
-                .setContentTitle("Muse Bridge")
-                .setContentText("Conectado ao Muse, aguardando comandos.")
-                .build()
+            withStopAction(
+                museNotification()
+                    .setContentTitle("Muse Bridge")
+                    .setContentText("Conectado ao Muse, aguardando comandos.")
+            ).build()
         )
         try {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -169,6 +175,13 @@ class RelayService : Service() {
         if (intent?.action == ACTION_STOP_ASSIST) {
             AssistSession.end("user_stop")
             return START_STICKY
+        }
+        // Ação "Desligar" da notificação: fecha o Bridge e limpa o
+        // app da memória. START_NOT_STICKY para o sistema não
+        // ressuscitar o serviço depois do desligamento explícito.
+        if (intent?.action == ACTION_STOP) {
+            shutdown()
+            return START_NOT_STICKY
         }
         connect()
         expiryHandler.postDelayed(expiryChecker, 60_000)
@@ -210,6 +223,85 @@ class RelayService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    /** Ação "Desligar" da notificação: fecha o Bridge e limpa o app
+     *  da memória, por decisão explícita do usuário. Não é desfeito
+     *  pelo START_STICKY (onStartCommand devolve START_NOT_STICKY
+     *  para ACTION_STOP) nem pelo alarme de reinício, que é
+     *  cancelado aqui. Ao reabrir o app, o serviço é iniciado de
+     *  novo e tudo volta a funcionar normalmente. */
+    private fun shutdown() {
+        try {
+            ActivityLog.log(this, "Bridge desligado pelo usuário.")
+        } catch (_: Exception) { /* o log é acessório */ }
+        // Encerra uma sessão de assistência ativa, se houver (o
+        // listener tenta avisar o Muse com assist-ended; melhor
+        // esforço — o socket fecha logo abaixo).
+        try {
+            AssistSession.end("user_shutdown")
+        } catch (_: Exception) { /* sem sessão ativa */ }
+        // Close limpo: o relay marca presença offline e o Muse
+        // recebe peer-offline. Mesmo que o frame não saia a tempo,
+        // o fechamento do socket pelo fim do processo tem o mesmo
+        // efeito no relay.
+        try {
+            relayClient?.disconnect()
+        } catch (_: Exception) { /* socket já morto */ }
+        relayClient = null
+        // Cancela o alarme de reinício: o MESMO PendingIntent do
+        // onTaskRemoved (mesmo requestCode 0 e mesmo Intent). Usa
+        // FLAG_NO_CREATE para não criar um novo caso ele nem exista.
+        try {
+            val restartIntent = Intent(this, RestartReceiver::class.java)
+            val pending = PendingIntent.getBroadcast(
+                this, 0, restartIntent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pending != null) {
+                val alarm = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
+                alarm.cancel(pending)
+                pending.cancel()
+            }
+        } catch (_: Exception) { /* sem alarme para cancelar */ }
+        // Nenhum reconnect/expiry pendente pode reacordar o serviço.
+        try {
+            handler.removeCallbacksAndMessages(null)
+            expiryHandler.removeCallbacksAndMessages(null)
+        } catch (_: Exception) { /* handlers já parados */ }
+        try {
+            stopForeground(true)
+        } catch (_: Exception) { /* já sem foreground */ }
+        stopSelf()
+        // Tira o app dos Recentes.
+        try {
+            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+            for (task in am.appTasks) {
+                try {
+                    task.finishAndRemoveTask()
+                } catch (_: Exception) { /* tarefa já fora */ }
+            }
+        } catch (_: Exception) { /* Recentes ficam como estão */ }
+        // Mata o processo para limpar a memória de fato.
+        Process.killProcess(Process.myPid())
+    }
+
+    /** PendingIntent da ação "Desligar": volta para este serviço
+     *  com ACTION_STOP. requestCode 1 (o PARAR usa 0). */
+    private fun stopPendingIntent(): PendingIntent {
+        val intent = Intent(this, RelayService::class.java).setAction(ACTION_STOP)
+        return PendingIntent.getService(
+            this, 1, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /** Acrescenta a ação "Desligar" à notificação persistente em
+     *  primeiro plano. Aplicado em todos os lugares que remontam
+     *  essa notificação (onCreate, setWorking, setStatus e sessão
+     *  ativa) para a ação nunca sumir; as notificações avulsas
+     *  (conexão, upload) não a recebem. */
+    private fun withStopAction(builder: Notification.Builder): Notification.Builder =
+        builder.addAction(R.drawable.ic_muse_notification, "Desligar", stopPendingIntent())
+
     /** Base das notificações do Bridge: ícone do Muse (pequeno,
      *  branco sobre transparente) e o mascote colorido como ícone
      *  grande, para a notificação ser reconhecível na tela de
@@ -250,10 +342,11 @@ class RelayService : Service() {
             ?: "Conectado ao Muse, aguardando comandos."
         manager.notify(
             2,
-            museNotification()
-                .setContentTitle("Muse Bridge")
-                .setContentText(text)
-                .build()
+            withStopAction(
+                museNotification()
+                    .setContentTitle("Muse Bridge")
+                    .setContentText(text)
+            ).build()
         )
     }
 
@@ -270,10 +363,11 @@ class RelayService : Service() {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             2,
-            museNotification()
-                .setContentTitle("Muse Bridge")
-                .setContentText(detail)
-                .build()
+            withStopAction(
+                museNotification()
+                    .setContentTitle("Muse Bridge")
+                    .setContentText(detail)
+            ).build()
         )
     }
 
@@ -294,11 +388,12 @@ class RelayService : Service() {
         )
         manager.notify(
             2,
-            museNotification()
-                .setContentTitle("Muse Bridge")
-                .setContentText("Assistência remota ativa — toque para parar")
-                .addAction(R.drawable.ic_muse_notification, "PARAR", stopPending)
-                .build()
+            withStopAction(
+                museNotification()
+                    .setContentTitle("Muse Bridge")
+                    .setContentText("Assistência remota ativa — toque para parar")
+                    .addAction(R.drawable.ic_muse_notification, "PARAR", stopPending)
+            ).build()
         )
     }
 
