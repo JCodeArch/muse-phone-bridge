@@ -83,3 +83,17 @@ Legenda: ✅ passou · ❌ falhou · ⚠️ intermitente · ⏳ pendente
   DUAS vezes com a mesma chave pública — sinal de `peer-online` duplicado
   ou de dois clientes conectados; investigar antes de considerar estável.
 - Upload Final Fantasy V: ⏳ bloqueado pelo item `count`
+- Diagnóstico 20:57 (Histórico do app, enviado pelo Jonathas): na
+  execução de organizar às 20:44 o aperto de mão completou e as
+  instruções foram enviadas, mas NENHUM "Comando recebido" aparece —
+  os comandos chegaram como blobs e o telefone recusou todos com
+  "Blob ignorado: falha na decifragem ou replay" (20:45, 20:49, 20:57).
+  Causa: a conexão do celular caiu e ele reconectou com chaves de
+  sessão novas; o script do Muse continuou mandando com as chaves
+  antigas, que o telefone não consegue decifrar. O `list` das 20:29
+  funcionou com a mesma chave porque a conexão estava saudável.
+  Correção (commit local 87af487, ainda não no GitHub): o cliente
+  Python trata `peer-offline` como sinal e falha rápido, e o script
+  de organizar reconecta (até 3x) e repete o comando com chaves novas;
+  se um `move` falhar com "source does not exist", verifica se o
+  destino já existe antes de contar como erro.
