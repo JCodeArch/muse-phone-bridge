@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Configuração do serviço de acessibilidade da assistência remota
+     (Frente A, Fase 1). O serviço só lê a árvore da janela ativa e
+     executa gestos/ações sob demanda: não escuta eventos
+     continuamente nem lê notificações. Por isso o único tipo de
+     evento é typeWindowStateChanged (saber o pacote/activity em
+     primeiro plano). Sem android:description aqui: o texto
+     descritivo vai para strings.xml na Frente B (UI), junto com a
+     tela de ativação. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:settingsActivity="com.jonathas.musebridge.MainActivity" />
