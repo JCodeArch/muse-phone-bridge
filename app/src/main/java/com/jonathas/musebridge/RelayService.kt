@@ -38,6 +38,10 @@ class RelayService : Service() {
         /** Ação da notificação "Desligar": fecha o Bridge e limpa o
          *  app da memória (o PendingIntent volta para este serviço). */
         const val ACTION_STOP = "com.jonathas.musebridge.STOP"
+        /** Reenvio da troca de chaves E2E: intervalo entre tentativas
+         *  e máximo de tentativas (ver scheduleKeyExchangeRetry). */
+        const val KEY_EXCHANGE_RETRY_MS = 5_000L
+        const val KEY_EXCHANGE_MAX_RETRIES = 3
     }
 
     private var relayClient: RelayClient? = null
@@ -48,6 +52,20 @@ class RelayService : Service() {
     // Não referenciado: adquirido uma vez no onCreate e liberado no
     // onDestroy. O serviço vive enquanto o app está pareado.
     private var wakeLock: PowerManager.WakeLock? = null
+    // WakeLock de tela da sessão de assistência: mantém a tela acesa
+    // enquanto a sessão está ativa (ver acquireScreenWakeLock). É
+    // outro lock, separado do parcial acima: o parcial só segura a
+    // CPU; a tela precisa de um lock próprio. Adquirido em
+    // onSessionStarted e liberado em onSessionEnded e no onDestroy.
+    private var screenWakeLock: PowerManager.WakeLock? = null
+    // Reenvio da troca de chaves E2E e reconnect agendado: guardados
+    // para cancelar quando a época muda (canal completo, Muse
+    // desconectou, novo connect()). Sem o cancelamento, um runnable
+    // velho reenvia a troca de chaves de uma época morta ou
+    // reconecta por cima de uma conexão nova.
+    private var keyExchangeRetryRunnable: Runnable? = null
+    private var keyExchangeRetryCount = 0
+    private var reconnectRunnable: Runnable? = null
     // Canal E2E da conexão atual: chaves efêmeras por conexão, novas
     // a cada connect(). Ver CryptoChannel.
     private var crypto = CryptoChannel()
@@ -118,6 +136,7 @@ class RelayService : Service() {
      *  é a ÚNICA resposta daquele comando. */
     private val assistListener = object : AssistSession.Listener {
         override fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long) {
+            acquireScreenWakeLock()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "assist-start")
                 put("session_id", sessionId)
@@ -133,6 +152,7 @@ class RelayService : Service() {
                 put("reason", reason)
             })
             setAssistNotification(false)
+            releaseScreenWakeLock()
         }
     }
 
@@ -192,12 +212,65 @@ class RelayService : Service() {
 
     override fun onDestroy() {
         AssistSession.removeListener(assistListener)
+        keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
+        keyExchangeRetryRunnable = null
+        reconnectRunnable?.let { handler.removeCallbacks(it) }
+        reconnectRunnable = null
+        // Fecha o socket: sem isso, cada reinício do serviço deixava
+        // um socket órfão no relay (o gatilho do deadlock de
+        // re-handshake de 2026-12-09).
+        try { relayClient?.disconnect() } catch (_: Exception) { /* já morto */ }
+        relayClient = null
+        releaseScreenWakeLock()
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) { /* já liberado */ }
         wakeLock = null
         commandExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    /** Mantém a tela acesa durante a sessão de assistência. O
+     *  mecanismo certo aqui é o WakeLock de tela do serviço, e não
+     *  FLAG_KEEP_SCREEN_ON: a flag só vale enquanto a janela da
+     *  MainActivity está visível, mas a sessão continua com o Muse
+     *  em OUTROS apps (abrir Configurações, a tela da lanterna...) —
+     *  a flag pararia de valer justamente quando é preciso. O
+     *  WakeLock é do processo e vale em qualquer app. O usuário
+     *  mantém o botão de desligar: o lock impede o apagamento por
+     *  timeout, mas não o desligamento manual da tela — e o
+     *  ACTION_SCREEN_OFF continua encerrando a sessão, então o botão
+     *  de energia segue sendo o "mata-sessão" físico. A permissão
+     *  WAKE_LOCK já estava declarada (o WakeLock parcial usa a
+     *  mesma). */
+    @Suppress("DEPRECATION")
+    @Synchronized
+    private fun acquireScreenWakeLock() {
+        try {
+            if (screenWakeLock?.isHeld == true) return
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            screenWakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "MuseBridge:assistScreen"
+            ).apply {
+                setReferenceCounted(false)
+                // 16 min: a sessão não passa de 15 min, então o
+                // timeout só dispara se a liberação explícita falhar
+                // — o lock nunca fica preso para sempre.
+                acquire(16 * 60 * 1000L)
+            }
+        } catch (_: Exception) {
+            // Sem o lock, a sessão continua: a tela pode apagar no
+            // timeout e a sessão morre por screen_off, como antes.
+            screenWakeLock = null
+        }
+    }
+
+    @Synchronized
+    private fun releaseScreenWakeLock() {
+        try {
+            if (screenWakeLock?.isHeld == true) screenWakeLock?.release()
+        } catch (_: Exception) { /* já liberado */ }
+        screenWakeLock = null
     }
 
     /** O app foi arrastado dos Recentes: a HyperOS mata o processo
@@ -421,6 +494,25 @@ class RelayService : Service() {
     }
 
     private fun connect() {
+        // Idempotente: se já há uma conexão viva, não há nada a
+        // fazer. Sem isso, cada startForegroundService (a
+        // MainActivity chama sempre no onCreate) derrubava a conexão
+        // ativa e criava um CryptoChannel novo — e o canal E2E do
+        // Muse morria sem aviso (o deadlock de re-handshake de
+        // 2026-12-09).
+        if (serverConnected && relayClient != null) return
+        // Um reconnect agendado não pode matar a conexão nova.
+        reconnectRunnable?.let { handler.removeCallbacks(it) }
+        reconnectRunnable = null
+        // Fecha o cliente anterior antes de criar o novo: sem isso os
+        // sockets órfãos se acumulam (cada connect() criava um
+        // RelayClient novo sem fechar o anterior).
+        try { relayClient?.disconnect() } catch (_: Exception) { /* já morto */ }
+        relayClient = null
+        // Cancela o retry de troca de chaves da época anterior.
+        keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
+        keyExchangeRetryRunnable = null
+        keyExchangeRetryCount = 0
         crypto = CryptoChannel()
         if (PairingStore(this).isExpired()) {
             setStatus(
@@ -440,6 +532,10 @@ class RelayService : Service() {
                 when {
                     status == "connected" -> {
                         reconnectAttempt = 0
+                        // A conexão voltou: um reconnect agendado não
+                        // pode derrubá-la depois.
+                        reconnectRunnable?.let { handler.removeCallbacks(it) }
+                        reconnectRunnable = null
                         serverConnected = true
                         if (!wasServerConnected) {
                             ActivityLog.log(this, "Conectado ao servidor.")
@@ -476,7 +572,12 @@ class RelayService : Service() {
                     sendPlainBlobJson(
                         crypto.keyExchangeMessage(PairingStore(this).token())
                     )
+                    // Se o Muse não responder, o canal nunca completa
+                    // (ver scheduleKeyExchangeRetry).
+                    scheduleKeyExchangeRetry()
                 } else {
+                    keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
+                    keyExchangeRetryRunnable = null
                     ActivityLog.log(this, "Muse desconectou.")
                 }
                 updateConnectionStatus()
@@ -504,7 +605,50 @@ class RelayService : Service() {
     private fun scheduleReconnect() {
         reconnectAttempt++
         val delayMs = minOf(30_000L, 5_000L * reconnectAttempt)
-        handler.postDelayed({ connect() }, delayMs)
+        // Guardado para cancelar se uma conexão nova voltar antes
+        // (um reconnect velho não pode derrubar a conexão nova).
+        // Cancela o anterior: dois desconectes seguidos não podem
+        // deixar dois reconnects pendentes (o primeiro ficaria
+        // sem referência e sem cancelamento).
+        reconnectRunnable?.let { handler.removeCallbacks(it) }
+        val runnable = Runnable { connect() }
+        reconnectRunnable = runnable
+        handler.postDelayed(runnable, delayMs)
+    }
+
+    /** Reenvio da troca de chaves E2E. Se o Muse não responder à
+     *  primeira troca (blob perdido, cliente sem o fix de
+     *  re-handshake), o canal nunca completa e tudo que o app manda
+     *  é descartado em silêncio — o assist-start perdido de
+     *  2026-12-09. O Muse responde a cada troca que recebe, então
+     *  reenviar converge. No máximo 3 tentativas (15 s); depois
+     *  disso, o canal só se recupera com uma reconexão. Cancelado
+     *  quando o canal completa, quando o Muse desconecta ou num novo
+     *  connect(). */
+    private fun scheduleKeyExchangeRetry() {
+        keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
+        keyExchangeRetryCount = 0
+        val retry = object : Runnable {
+            override fun run() {
+                keyExchangeRetryRunnable = null
+                if (!museOnline || crypto.ready) return
+                keyExchangeRetryCount++
+                if (keyExchangeRetryCount > KEY_EXCHANGE_MAX_RETRIES) {
+                    ActivityLog.log(this@RelayService, "Troca de chaves sem resposta após 3 tentativas; canal E2E parado. Toque em Reconectar.")
+                    return
+                }
+                ActivityLog.log(this@RelayService, "Troca de chaves sem resposta; reenviando (${keyExchangeRetryCount}/3).")
+                try {
+                    sendPlainBlobJson(
+                        crypto.keyExchangeMessage(PairingStore(this@RelayService).token())
+                    )
+                } catch (_: Exception) { /* socket já morto; o reconnect cuida */ }
+                keyExchangeRetryRunnable = this
+                handler.postDelayed(this, KEY_EXCHANGE_RETRY_MS)
+            }
+        }
+        keyExchangeRetryRunnable = retry
+        handler.postDelayed(retry, KEY_EXCHANGE_RETRY_MS)
     }
 
     private fun notifyConnection(text: String) {
@@ -555,7 +699,20 @@ class RelayService : Service() {
         try {
             val obj = org.json.JSONObject(asText)
             if (obj.optString("type") == "key-exchange") {
+                // Re-handshake: o Muse respondeu a uma troca de
+                // chaves com o canal já estabelecido (ex.: ele
+                // completou um re-handshake e reenviou a dele).
+                // Completar de novo é seguro (as chaves derivadas
+                // são as mesmas quando a chave pública é a mesma, e
+                // os contadores zeram dos dois lados juntos).
+                val wasReady = crypto.ready
                 if (crypto.completeKeyExchange(obj, PairingStore(this).token())) {
+                    if (wasReady) {
+                        audit("e2e_rehandshake")
+                        ActivityLog.log(this, "Re-handshake E2E com o Muse.")
+                    }
+                    keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
+                    keyExchangeRetryRunnable = null
                     audit("e2e_established")
                     ActivityLog.log(this, "Canal criptografado estabelecido com o Muse.")
                     sendMuseInstructions()
@@ -643,6 +800,13 @@ class RelayService : Service() {
                         put("expires_in_s", AssistSession.remainingMs() / 1000)
                     })
                 }
+                // O serviço pode ter reiniciado no meio da sessão
+                // (ex.: Reconectar): o onDestroy liberou o WakeLock
+                // de tela e a sessão sobreviveu no singleton, então
+                // o lock precisa voltar — sem ele a tela apagaria no
+                // timeout e mataria a sessão. É idempotente: não faz
+                // nada se o lock já estiver segurado.
+                acquireScreenWakeLock()
             }
         } catch (e: Exception) {
             ActivityLog.log(this, "Falha ao enviar instruções: ${e.message}.")
