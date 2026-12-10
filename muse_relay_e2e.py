@@ -227,8 +227,11 @@ class RelayConnection:
     def recv_obj(self):
         """Next decrypted command/result dict. Skips non-blob frames
         and undecryptable blobs. If the phone reconnected with a fresh
-        keypair, its new key-exchange is handled here (re-handshake)
-        and the wait continues."""
+        keypair, its new key-exchange is handled here (re-handshake):
+        the client completes its side AND re-sends its own
+        key-exchange, so the phone can complete its side too — without
+        the re-send the phone's channel stays down forever and every
+        message is silently dropped. The wait then continues."""
         while True:
             msg = json.loads(self.ws.recv())
             if msg.get("type") == "peer-offline":
@@ -245,6 +248,21 @@ class RelayConnection:
             if isinstance(plain, dict) and plain.get("type") == "key-exchange":
                 if self.e2e.complete_key_exchange(
                         plain, auth_key(self.token)):
+                    # Re-handshake bilateral (2026-12-09): o telefone
+                    # trocou de canal (novo par de chaves efêmero) e
+                    # espera a nossa troca de chaves para completar o
+                    # lado dele. Sem este reenvio, o telefone fica com
+                    # ready=false para sempre e descarta tudo em
+                    # silêncio — foi assim que o assist-start da sessão
+                    # das 20:19 se perdeu. A chave pública reenviada é
+                    # a do par atual do cliente (o par não muda por
+                    # conexão); o segredo derivado é o mesmo dos dois
+                    # lados, e os contadores zeram juntos.
+                    print("re-handshake E2E: nova troca de chaves do "
+                          "telefone; reenviando a minha.",
+                          flush=True)
+                    self._send_plain(self.e2e.key_exchange_message(
+                        auth_key(self.token), "muse"))
                     continue
                 raise RuntimeError(
                     "phone key-exchange failed HMAC verification")
