@@ -6,6 +6,26 @@ ao executar; deixe `[ ]` no que ainda não foi testado.
 
 Legenda: ✅ passou · ❌ falhou · ⚠️ intermitente · ⏳ pendente
 
+## Portão de revisão de código
+
+Regra do Jonathas (2026-12-09, após o bug de detecção de
+acessibilidade que foi parar no celular por falta de revisão):
+**nenhum código entra no repositório sem uma revisão do diff
+antes de ser inserido.** Antes de commitar ou subir qualquer
+mudança:
+
+- [ ] Reler cada hunk do diff, um por um, e conferir o que ele faz
+- [ ] Verificar os contratos de API usados (classes, constantes,
+      lifecycle, permissões, nullability, timing)
+- [ ] Pensar nos edge cases (fundo/background, serviço destruído,
+      corrida entre eventos, estado duplicado, timeout, processo
+      morto no meio da operação)
+- [ ] Registrar a revisão brevemente (no commit ou na nota da
+      entrega): o que foi verificado e o que NÃO pôde ser verificado
+      (ex.: sem compilar, sem celular real)
+- [ ] Se a revisão achar um bug, corrigir e revisar o diff de novo
+      antes de inserir
+
 ## 1. Conexão e presença
 
 - [ ] App aberto: status na aba Início mostra "Aguardando o Muse..."
@@ -134,17 +154,21 @@ Marque `[x]` com data e resultado ao executar.
 > a entrada de `ENABLED_ACCESSIBILITY_SERVICES` com o nome curto
 > `.MuseAssistService`, e o Android grava o nome completo da classe.
 > Corrigido para `AccessibilityManager.getEnabledAccessibilityServiceList()`
-> (ver CHANGELOG, Fixed). T1 só estará completo quando a aba Ajuda
-> mostrar "ativo" no celular real com o build corrigido instalado.
+> (ver CHANGELOG, Fixed). **T1 passa desde 2026-12-09 20:16:**
+> screenshot do Jonathas mostra a aba Ajuda com "Serviço de
+> acessibilidade: ativo" e bolinha verde, com o build #166 instalado
+> por cima (ativação preservada).
 
 Legenda de onde cada teste pode ser feito:
 - **celular real** — só dá para executar no POCO, com o APK instalado.
 - **sem celular** — dá para verificar sem o aparelho (código, Worker,
   documento); quando for só parcial, está anotado.
 
-- [ ] **T1** — Ativação completa no POCO (incluindo "configurações
+- [x] **T1** — Ativação completa no POCO (incluindo "configurações
       restritas") e reativação após update por cima (sem desinstalar)
-      — ⏳ pendente — celular real
+      — 2026-12-09 20:16: ✅ aba Ajuda mostra "Serviço de
+      acessibilidade: ativo" com o build #166 instalado por cima —
+      celular real
 - [ ] **T2** — Sessão sem objetivo no chat → o app recusa iniciar
       — ⏳ pendente — celular real
 - [ ] **T3** — Início remoto (comando `assist-start` vindo do relay)
@@ -205,3 +229,26 @@ Legenda de onde cada teste pode ser feito:
       depois — ⏳ pendente — celular real
 - [ ] **T23** — Indicador de toque: aparece no ponto de início de um
       swipe — ⏳ pendente — celular real
+
+## 9. Regressão do re-handshake E2E e da tela acesa (2026-12-09)
+
+Testes novos do diagnóstico de 2026-12-09 (documento de diagnóstico
+na workspace do objetivo, fora deste repositório): o assist-start se
+perdeu porque o celular reconectou e o cliente Muse nunca reenviou a
+troca de chaves, e a sessão morreu em menos de 1 min porque nada
+mantinha a tela acesa. O lado Python já tem cobertura sem celular
+(`test_e2e_rehandshake.py`, 11 verificações, passando); os testes
+abaixo exigem o celular real com o build corrigido.
+
+- [ ] **R1** — Cliente conectado e esperando + tocar "Reconectar" no
+      app → iniciar sessão → o assist-start deve chegar (antes do fix,
+      sumia) — ⏳ pendente — celular real
+- [ ] **R2** — Sessão iniciada + tela parada por 30–60 s sem tocar em
+      nada → a sessão deve sobreviver e a tela deve continuar acesa;
+      o resumo "Última sessão" não pode dizer "tela bloqueada/apagada"
+      — ⏳ pendente — celular real
+- [ ] **R4** — Matar o socket do telefone (modo avião 10 s) com o
+      cliente esperando → após o retorno, o canal deve se
+      restabelecer sozinho (re-handshake bilateral) e o próximo
+      assist-start deve chegar, sem precisar de chave nova nem de
+      Reconectar — ⏳ pendente — celular real
