@@ -2,6 +2,57 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Correções do re-handshake E2E e da tela acesa na sessão (2026-12-09)
+
+> Diagnóstico do teste do controle remoto de 2026-12-09 (documento
+> de diagnóstico na workspace do objetivo, fora deste repositório):
+> o assist-start se perdeu porque o celular reconectou e o cliente
+> Muse nunca reenviou a troca de chaves (deadlock de re-handshake
+> unilateral), e a sessão morreu em menos de 1 min porque nada
+> mantinha a tela acesa. Correções implementadas no working tree,
+> com revisão do diff e teste Python de re-handshake; ainda sem teste
+> no celular real e sem build.
+
+### Fixed
+- Re-handshake E2E bilateral (P0): em `muse_relay_e2e.py`, o
+  `recv_obj` agora, ao completar uma nova troca de chaves do
+  telefone, reenvia a própria troca de chaves do cliente para o
+  telefone completar o lado dele — antes o cliente completava só o
+  lado dele e o telefone ficava com o canal morto para sempre,
+  descartando tudo em silêncio. O re-handshake agora é logado no
+  cliente (antes era silencioso).
+- `RelayService.connect()` idempotente (P0): se já há uma conexão
+  viva, retorna cedo; senão, desconecta o `RelayClient` anterior
+  antes de criar o novo e cancela reconnects agendados — antes cada
+  `connect()` criava um socket órfão e um `CryptoChannel` novo sem
+  fechar o anterior. O `onDestroy` agora também desconecta o
+  `RelayClient`.
+- Reenvio da troca de chaves (P0): em `onPeer(true)`, se o canal
+  não completar em 5 s, o app reenvia a troca de chaves (até 3
+  vezes); um re-handshake detectado no `onRelayBlob` registra
+  `audit("e2e_rehandshake")` no log de auditoria.
+- Tela acesa durante a sessão (P1): o `RelayService` segura um
+  `SCREEN_BRIGHT_WAKE_LOCK` enquanto a sessão de assistência está
+  ativa e o libera em todos os fins de sessão e no `onDestroy` —
+  antes nada mantinha a tela acesa e a sessão morria por
+  `screen_off` quando a tela apagava no timeout. O botão de desligar
+  da tela continua encerrando a sessão (o lock só impede o
+  apagamento por timeout). Não usa `FLAG_KEEP_SCREEN_ON`, que só
+  vale com a janela da MainActivity visível — e a sessão continua
+  com o Muse em outros apps. Sem permissão nova (`WAKE_LOCK` já
+  estava declarada).
+
+### Added
+- Teste `test_e2e_rehandshake.py`: simula os dois lados do canal em
+  processo (sem rede), cobre handshake inicial, reconexão do telefone
+  no meio, descarte de blob da época antiga e recusa de HMAC
+  inválido — 11 verificações, todas passando (o teste falha sem o
+  fix do cliente, confirmando que ele pega o defeito).
+- Testes de regressão R1, R2 e R4 em `docs/TEST_CHECKLIST.md` e o
+  portão de revisão de código no mesmo checklist (revisar o diff
+  antes de inserir código: reler cada hunk, verificar contratos de
+  API e edge cases).
+
 ## [Unreleased] — Fases 1–4 da assistência remota (2026-12-08)
 
 > Implementação concluída no working tree em 2026-12-08 (serviço,
