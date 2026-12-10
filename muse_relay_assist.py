@@ -329,6 +329,13 @@ def handle_response(resp):
         dump = resp.get("dump")
         if isinstance(dump, dict):
             print(format_dump(dump))
+        elif isinstance(resp.get("screen"), dict):
+            # O telefone devolve o dump novo depois da acao em "screen".
+            print(format_dump(resp["screen"]))
+        elif isinstance(resp.get("nodes"), list):
+            # O assist_screen devolve pacote/atividade/nos no nivel
+            # de cima da resposta (sem chave "dump").
+            print(format_dump(resp))
         else:
             print("OK: %s" % resp.get("cmd"))
         return True
