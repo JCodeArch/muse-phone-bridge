@@ -91,8 +91,10 @@ elementos visíveis da janela em primeiro plano.
    inicia sessão — nem o Muse, nem ninguém com o token, consegue
    ligar isso à distância.
 3. **A sessão dura no máximo 15 minutos** e encerra sozinha após
-   **3 minutos sem comando**, quando a tela bloqueia ou apaga, ou
-   quando o pareamento é revogado. Você pode **PARAR a qualquer
+   **3 minutos sem comando**, quando o pareamento é revogado, ou
+   quando você aperta o botão de desligar da tela. Durante a sessão
+   o app mantém a tela acesa, para ela não apagar sozinha no meio
+   do trabalho e matar a sessão. Você pode **PARAR a qualquer
    momento**: no banner na tela, na notificação persistente ou no
    app. Uma sessão por vez, com 60 s de intervalo entre sessões.
 4. **Durante a sessão, um banner fica visível no topo da tela**
