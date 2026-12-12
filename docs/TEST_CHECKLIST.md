@@ -252,3 +252,55 @@ abaixo exigem o celular real com o build corrigido.
       restabelecer sozinho (re-handshake bilateral) e o próximo
       assist-start deve chegar, sem precisar de chave nova nem de
       Reconectar — ⏳ pendente — celular real
+
+## 10. Half-open e heartbeat (P0-2/P0-3, 2026-12-12)
+
+Causa raiz: o app já pingava o relay a cada 25 s e o Worker já
+respondia `pong`, mas o app ignorava o pong e o retorno de
+`send()`, o timer de ping nunca era cancelado após falha, e
+`serverConnected` (sem `@Volatile`) ficava `true` para sempre num
+socket half-open — o guarda de idempotência de `connect()`
+bloqueava qualquer reconnect. Do lado Muse, o cliente nunca
+pingava: em espera longa ele era despejado pelo Worker (silêncio
+> 60 s) e só percebia no timeout, ou nunca. Correção: watchdog de
+silêncio de entrada de 75 s (3 ciclos de ping) nos dois lados,
+heartbeat do cliente Python, falha rápida com `RelayClosedError`.
+Sem mudança funcional no Worker (ping/pong já existia; só um
+comentário falso foi corrigido, deploy opcional).
+
+Prova sem celular (2026-12-12, nesta VM): `test_relay_heartbeat.py`
+21/21 PASS (77 s) contra Worker falso local fiel ao real —
+inclui espera de 66 s com ping de produção (25 s) contra stale de
+60 s sem despejo e segundo hello recusado; despejo sem heartbeat
+com `RelayClosedError` imediato (código 1008); half-open por
+silêncio detectado; semântica legada de timeout preservada com
+pongs fluindo. `test_e2e_rehandshake.py` 11/11 PASS de novo.
+Kotlin não compilou nesta VM (sem Java/Android SDK): primeira
+compilação é o `assembleRelease` da CI. Os testes abaixo exigem o
+celular real com a build nova instalada (conferir a versão no
+"Sobre o app" antes).
+
+- [ ] **R6** — Half-open no aparelho (P0-2): com o app conectado
+      ("Aguardando o Muse..." ou "Conectado ao Muse"), ligar o
+      modo avião por 10 s e desligar, sem tocar em Reconectar e
+      sem chave nova. Critério de pronto: em até ~90 s após a rede
+      voltar, o status se restabelece sozinho (se o TCP sobreviveu,
+      o pong volta e nada reconecta; se morreu, o Histórico mostra
+      "Conexão com o servidor perdida (sem resposta do relay
+      (watchdog de half-open)). Tentando reconectar..." seguido de
+      "Conectado ao servidor."), a presença volta a
+      `{"online": true}` e o próximo comando do Muse (ex.:
+      `count`) responde. Repetir com troca Wi-Fi ↔ dados móveis.
+      — ⏳ pendente — celular real
+- [ ] **R7** — Sobreposição de clientes (P0-3): cliente Muse
+      conectado e esperando (ex.: aguardando assist-start) por
+      mais de 60 s; abrir um segundo cliente com a mesma chave.
+      Critério de pronto: o segundo é recusado na hora com erro
+      explícito ("muse already connected" — o primeiro, pingando a
+      cada 25 s, NÃO é despejado como stale) e o primeiro continua
+      funcional (próximo comando/assist-start chega). Variante:
+      matar o primeiro cliente sem fechar (ex.: `kill -9`) e
+      conectar de novo após 60 s de silêncio — o novo hello
+      despeja o socket morto e conecta. — ⏳ pendente — celular
+      real (o comportamento equivalente já passou contra o Worker
+      falso em `test_relay_heartbeat.py`)
