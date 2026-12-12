@@ -12,9 +12,15 @@
 // it forever (webSocketClose never fires for a half-dead socket) and
 // every legitimate reconnect was refused. Now a muse socket that has
 // been silent for over STALE_MUSE_MS is evicted when a new muse hello
-// arrives — a live muse sends a blob at least every ~31 s, so it can
-// never be evicted by mistake, and only the token holder can hello
-// in the first place.
+// arrives. Since P0-3 (2026-12-12) a live muse client sends an
+// application-level {"type":"ping"} every 25 s (handled below: it
+// refreshes lastSeen and gets a pong), so a live muse is never
+// silent anywhere near STALE_MUSE_MS and cannot be evicted by
+// mistake; only the token holder can hello in the first place. The
+// phone does the same ping and uses the pong as its half-open
+// watchdog signal (P0-2). No Worker change was needed for either:
+// ping/pong already existed for presence. (Comment-only change;
+// deploying it is optional and can ride the next real deploy.)
 
 const STALE_MUSE_MS = 60_000; // silence after which a muse socket counts as dead
 //
