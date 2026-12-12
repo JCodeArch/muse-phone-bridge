@@ -637,7 +637,8 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Muse Bridge")
                     .setMessage(
                         "Extensão do Muse no seu celular: o Muse pede, o app " +
-                        "executa — e só dentro do que você liberou."
+                        "executa — e só dentro do que você liberou.\n\n" +
+                        appVersionText()
                     )
                     .setPositiveButton("Fechar", null)
                     .show()
@@ -645,6 +646,30 @@ class MainActivity : AppCompatActivity() {
             true
         }
         menu.show()
+    }
+
+    /** Versão instalada, para identificar a build no celular
+     *  (rastreabilidade P0-0): "Versão 0.1.<run> (build <run>)" nas
+     *  builds de CI; build local mostra "0.1.0-dev". Usa versionCode
+     *  (não longVersionCode) porque o minSdk é 26 e longVersionCode
+     *  só existe a partir da API 28. */
+    private fun appVersionText(): String {
+        return try {
+            val info = if (android.os.Build.VERSION.SDK_INT >=
+                android.os.Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            @Suppress("DEPRECATION")
+            "Versão ${info.versionName ?: "desconhecida"} (build ${info.versionCode})"
+        } catch (_: Exception) {
+            "Versão desconhecida"
+        }
     }
 
     /** Revoga a chave atual e gera uma nova na próxima leitura: o

@@ -752,6 +752,28 @@ class RelayService : Service() {
         handleCommand(json)
     }
 
+    /** Info do pacote instalado, para a versão no device-info
+     *  (rastreabilidade P0-0). Usa versionCode (não longVersionCode)
+     *  porque o minSdk é 26 e longVersionCode só existe a partir da
+     *  API 28. Devolve null se o PackageManager falhar — o device-info
+     *  registra "desconhecida" em vez de quebrar a conexão. */
+    private fun appPackageInfo(): android.content.pm.PackageInfo? {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >=
+                android.os.Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Quando o Muse conecta, o app envia as instruções de uso
      *  (capacidades, regras e procedimentos) e as condições do
      *  aparelho, para o Muse saber o que fazer em cada pedido. */
@@ -777,6 +799,12 @@ class RelayService : Service() {
                 put("battery_pct", battery)
                 put("free_bytes", storage.availableBytes)
                 put("total_bytes", storage.totalBytes)
+                // Versão do app (rastreabilidade P0-0): identifica a
+                // build instalada sem depender do comportamento.
+                val pkgInfo = appPackageInfo()
+                put("app_version", pkgInfo?.versionName ?: "desconhecida")
+                @Suppress("DEPRECATION")
+                put("app_version_code", pkgInfo?.versionCode ?: -1)
                 // ID de monitoramento (não é segredo): só identifica
                 // este aparelho na consulta de presença do relay.
                 // (Dentro do apply, `this` é o JSONObject; o contexto
