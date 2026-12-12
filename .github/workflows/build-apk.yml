@@ -37,6 +37,24 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Record build traceability (P0-0)
+        # Rastreabilidade: registra run, versionCode/versionName,
+        # SHA-256 e tamanho do APK no resumo da run, para cada build
+        # entregue ter prova (versão, commit, APK, SHA-256). O
+        # versionCode vem do GITHUB_RUN_NUMBER (ver app/build.gradle.kts).
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "$APK")
+          {
+            echo "## Build ${{ github.run_number }}"
+            echo "- versionCode: ${{ github.run_number }}"
+            echo "- versionName: 0.1.${{ github.run_number }}"
+            echo "- commit: ${{ github.sha }}"
+            echo "- APK SHA-256: $SHA"
+            echo "- APK bytes: $SIZE"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "run=${{ github.run_number }} commit=${{ github.sha }} sha256=$SHA bytes=$SIZE"
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
