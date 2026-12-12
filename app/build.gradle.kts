@@ -11,8 +11,17 @@ android {
         applicationId = "com.jonathas.musebridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        // Rastreabilidade P0-0 (2026-12-11): versionCode = número da
+        // build do GitHub Actions (GITHUB_RUN_NUMBER, exposto pelo
+        // runner) e versionName derivado "0.1.<run>". A versão aparece
+        // na UI ("Sobre o app") e no device-info enviado ao Muse, então
+        // dá para saber qual build está no celular sem adivinhar pelo
+        // comportamento. Build local (sem CI) usa 1 / "0.1.0-dev" e
+        // NUNCA deve ser entregue como release: duas builds locais
+        // teriam o mesmo versionCode.
+        val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = ciBuildNumber ?: 1
+        versionName = if (ciBuildNumber != null) "0.1.$ciBuildNumber" else "0.1.0-dev"
     }
 
     signingConfigs {
