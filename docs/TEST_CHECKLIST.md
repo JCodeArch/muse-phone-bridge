@@ -304,3 +304,72 @@ celular real com a build nova instalada (conferir a versão no
       despeja o socket morto e conecta. — ⏳ pendente — celular
       real (o comportamento equivalente já passou contra o Worker
       falso em `test_relay_heartbeat.py`)
+
+## 11. Status honesto e fila de saída (P0-4, 2026-12-12)
+
+Causa raiz: `sendBlobJson` descartava a mensagem quando o canal
+E2E não estava pronto (só registrava `send_no_e2e` — foi o
+assist-start perdido de 2026-12-09) e descartava em silêncio
+total quando o socket não existia ou o `send()` falhava. E o
+status dizia "Conectado ao Muse" só com o Muse na sala, mesmo
+com o canal criptografado caído. Correção: estado visível
+derivado de fonte única (`ConnectionState.kt` — Desconectado /
+Aguardando o Muse / Preparando canal seguro / Conectado ao
+Muse, este último só com Muse na sala E canal pronto) e fila
+de saída (`OutboundQueue.kt`): resultado de comando com canal
+caído enfileira em texto puro (TTL 120 s; progresso de upload
+30 s com supersessão; respostas de assistência 30 s) e é
+cifrado e entregue exatamente uma vez quando o canal completa.
+Instruções/device-info e assist-start não enfileiram (são
+regenerados/reenviados na conclusão do canal); chunks de
+arquivo nunca enfileiram (falha aborta a transferência com
+registro). Expiração, fila cheia e limpeza (Muse saiu da
+sala, chave expirada/revogada, desligar) sempre registram no
+Histórico — nada some sem registro. A fila é estática e
+atravessa o Reconectar manual (stop+start do serviço); a
+revogação a limpa porque o token muda (a fila guarda só o hash
+do token). Sem Muse na sala, a descarga espera — blob enviado
+sem outro lado sumiria no relay. Sem mudança no cliente
+Python nem no protocolo (sem flag day).
+
+Prova sem celular (2026-12-12, nesta VM):
+`test_outbound_queue.py` (53 checks) espelha a política e
+simula fila/descarga (exatamente-uma-vez mesmo com conclusão
+duplicada, TTL/fila cheia com falha registrada, limpeza com
+registro, cifra com seq da época da descarga, supersessão,
+tipos que nunca enfileiram, tabela de estados, fila
+atravessando o Reconectar e morrendo na revogação). É espelho da
+política: prova o desenho, não o Kotlin. Regressões:
+`test_relay_heartbeat.py` 21/21 e `test_e2e_rehandshake.py`
+11/11 de novo. Kotlin não compilou nesta VM (sem Java/Android
+SDK): primeira compilação é o `assembleRelease` da CI. Os
+testes abaixo exigem o celular real com a build nova instalada
+(conferir a versão no "Sobre o app" antes).
+
+- [ ] **R1** — Status honesto no Reconectar (P0-4, amplia o R1
+      da §9): cliente Muse conectado e esperando; tocar
+      "Reconectar" no app. Critério de pronto: durante a
+      reconexão o status NUNCA diz "Conectado ao Muse" antes de
+      o canal completar — passa por "Conectando ao Muse..." /
+      "Aguardando o Muse..." / "Preparando canal seguro..."
+      (ponto âmbar) e só então "Conectado ao Muse" (verde); o
+      Histórico registra "Canal criptografado estabelecido com
+      o Muse."; iniciar uma sessão de ajuda em seguida e o
+      assist-start chega ao cliente. Nenhuma mensagem some sem
+      registro no Histórico. — ⏳ pendente — celular real
+- [ ] **R12** — Comando enfileirado com canal caído (P0-4):
+      com o Muse conectado e o canal pronto, derrubar o canal
+      sem derrubar a sala (ex.: tocar "Reconectar" no app) e,
+      durante a janela de canal não pronto, gerar um resultado
+      no celular (ex.: encerrar uma sessão de ajuda ativa, ou
+      o Muse pedir um comando assim que o canal voltar a
+      responder parcialmente). Critério de pronto: o status
+      mostra "Preparando canal seguro..." com o detalhe
+      indicando mensagem aguardando envio; quando o canal
+      completa, o Histórico registra "Fila de saída: 1
+      mensagem entregue ao Muse." e o cliente recebe o
+      resultado exatamente uma vez (sem duplicata, mesmo se
+      houver re-handshake em seguida). Variante de expiração:
+      manter o canal caído por mais de 2 min com mensagem na
+      fila → Histórico registra a expiração e nada é entregue
+      depois. — ⏳ pendente — celular real
