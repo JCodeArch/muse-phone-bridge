@@ -1,11 +1,13 @@
 package com.jonathas.musebridge
 
+import android.os.SystemClock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * V3 relay client (phone side). Connects out over WSS to the relay,
@@ -17,6 +19,29 @@ import okio.ByteString
  * public key and an HMAC.
  *
  * The relay URL must be wss:// (TLS). Plain ws:// is refused here.
+ *
+ * Detecção de half-open (P0-2): um socket cuja rede morreu sem
+ * FIN/RST (modo avião, troca de rede, NAT expirado) nunca dispara
+ * onFailure/onClosed no OkHttp — sem vigilância, o app se julga
+ * conectado para sempre e nenhum reconnect acontece. Por isso
+ * este cliente trata TODO frame de entrada (hello-ok, pong, blob,
+ * peer-online/offline, até frame malformado/binário) como prova
+ * de vida e, a cada tick do ping de 25 s, pergunta à
+ * RelayWatchdogPolicy se o silêncio já prova a morte. Declarada a
+ * morte: cancela o timer, aborta o socket com cancel() (close()
+ * esperaria um handshake que um socket half-open nunca responde)
+ * e avisa onStatus("disconnected: ...") uma única vez, para o
+ * RelayService agendar o reconnect. Ver RelayWatchdog.kt para a
+ * justificativa dos 75 s e da exceção de suspensão (Doze).
+ *
+ * Threads: os callbacks do WebSocketListener rodam nas threads do
+ * OkHttp (reader/dispatcher do socket), nunca na main; o tick do
+ * watchdog roda na thread própria do Timer. Os campos
+ * compartilhados entre essas threads e quem chama
+ * connect()/disconnect()/sendBlob() são @Volatile ou
+ * AtomicBoolean — sem isso, uma escrita numa thread pode nunca
+ * ficar visível para outra (o defeito original do P0-2 incluía
+ * estado sem @Volatile lido na main).
  */
 class RelayClient(
     private val relayUrl: String,
@@ -30,27 +55,148 @@ class RelayClient(
     private val watchId: String = ""
 ) {
     private val client = OkHttpClient()
+
+    // Escrito em connect() (main) e lido em disconnect()/sendBlob()
+    // (main, thread de comandos, handler de expiração): @Volatile
+    // para a referência nova ser visível sem sincronização extra.
+    @Volatile
     private var socket: WebSocket? = null
+
+    // Criado na thread do OkHttp (onOpen), cancelado de várias
+    // threads (disconnect, watchdog, onFailure/onClosed).
+    @Volatile
     private var pingTimer: java.util.Timer? = null
+
+    // Último frame de entrada (elapsedRealtime, monotônico e
+    // imune a troca de relógio de parede/NTP — currentTimeMillis
+    // poderia saltar e declarar morto um socket vivo, ou o
+    // contrário). Escrito na thread reader do OkHttp a cada frame
+    // e lido na thread do Timer a cada tick: @Volatile é o que
+    // garante que o tick enxergue a escrita mais recente.
+    @Volatile
+    private var lastInboundAtMs: Long = 0L
+
+    // Último tick do watchdog, para detectar suspensão do
+    // processo (ver RelayWatchdogPolicy.tickWasSuspended).
+    // Inicializado em onOpen, antes de o Timer existir, e depois
+    // só tocado pela thread do Timer; @Volatile por clareza e
+    // porque a inicialização vem de outra thread.
+    @Volatile
+    private var lastTickAtMs: Long = 0L
+
+    // Guarda única do aviso terminal: watchdog, onFailure e
+    // onClosed disputam o mesmo compareAndSet, então o
+    // RelayService recebe NO MÁXIMO um "disconnected"/"closed"
+    // por cliente — onFailure seguido de onClosed (sequência
+    // comum no OkHttp) não agenda dois reconnects, e o cancel()
+    // do watchdog, que provoca um onFailure tardio, não avisa de
+    // novo. Antes do P0-2 cada callback avisava por si e o timer
+    // de ping nem era cancelado: ele pingava um socket morto
+    // para sempre.
+    private val terminalNotified = AtomicBoolean(false)
+
+    // disconnect() intencional (desligar, expiração da chave,
+    // troca de cliente num novo connect): a partir daqui nenhum
+    // aviso terminal pode sair deste cliente — em especial, o
+    // watchdog não pode declarar "morto" um socket que o próprio
+    // app fechou, o que agendaria um reconnect indesejado (ex.:
+    // ressuscitar a conexão depois de o usuário desligar o app).
+    private val intentionallyClosed = AtomicBoolean(false)
+
+    // Serializa a decisão terminal (watchdog/onFailure/onClosed)
+    // contra o disconnect() intencional: ou o disconnect marca
+    // intentionallyClosed primeiro e nenhum aviso sai, ou o aviso
+    // terminal completa (inclusive a chamada a onStatus) antes de
+    // o disconnect prosseguir. Sem o lock haveria uma janela de
+    // microssegundos em que o watchdog passaria nas checagens e
+    // avisaria DEPOIS de o disconnect começar. Contrato: onStatus
+    // é chamado sob este lock e não deve chamar disconnect()
+    // deste cliente de forma síncrona (o RelayService só agenda o
+    // reconnect via Handler, o que é seguro).
+    private val stateLock = Any()
 
     fun connect() {
         require(relayUrl.startsWith("wss://")) { "Relay URL must be wss:// (TLS)" }
         val request = Request.Builder().url(relayUrl).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                onStatus("connected")
-                webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId","watch_id":"$watchId"}""")
-                // Heartbeat every 25 s: keeps the relay room awake and
-                // re-registers this socket if the relay restarted.
-                pingTimer = java.util.Timer().apply {
-                    scheduleAtFixedRate(object : java.util.TimerTask() {
-                        override fun run() {
-                            try { webSocket.send("""{"type":"ping"}""") } catch (_: Exception) {}
-                        }
-                    }, 25_000, 25_000)
+                // disconnect() pode ter vencido a corrida enquanto
+                // o handshake acontecia: não anuncia conexão, não
+                // manda hello e não liga o watchdog num cliente já
+                // descartado — só fecha o socket que acabou de abrir.
+                if (intentionallyClosed.get()) {
+                    try { webSocket.close(1000, "done") } catch (_: Exception) { /* já morto */ }
+                    return
+                }
+                // Linha de base do watchdog: a abertura conta como
+                // prova de vida. Se nem o hello-ok voltar, o
+                // silêncio a partir daqui declara a morte em 75 s.
+                val now = SystemClock.elapsedRealtime()
+                lastInboundAtMs = now
+                lastTickAtMs = now
+                // WebSocket.send devolve Boolean: false = a mensagem
+                // não entrou na fila (socket fechando/fechado/
+                // falhado, ou fila acima de 16 MiB). O hello é
+                // minúsculo e o socket acabou de abrir, então false
+                // aqui só pode ser socket morto — declara na hora
+                // em vez de esperar o watchdog. (Antes do P0-2 o
+                // retorno era ignorado em todos os sends.)
+                val helloSent = try {
+                    webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId","watch_id":"$watchId"}""")
+                } catch (_: Exception) {
+                    false
+                }
+                if (!helloSent) {
+                    notifyTerminal(
+                        "disconnected: falha ao enviar hello ao relay (socket morto)",
+                        abortSocket = webSocket
+                    )
+                    return
+                }
+                // Sob o stateLock, contra um disconnect() que
+                // chegue no meio da abertura: ou ele marcou
+                // intentionallyClosed antes (e aqui nada é anunciado
+                // nem o timer nasce — um timer criado depois do
+                // cancelamento do disconnect pingaria para sempre),
+                // ou o anúncio completa antes de o disconnect
+                // prosseguir. O timer nasce ANTES do onStatus para o
+                // watchdog existir mesmo se o callback lançar.
+                synchronized(stateLock) {
+                    if (intentionallyClosed.get()) {
+                        try { webSocket.close(1000, "done") } catch (_: Exception) { /* já morto */ }
+                        return
+                    }
+                    // Heartbeat every 25 s: keeps the relay room awake and
+                    // re-registers this socket if the relay restarted. O
+                    // pong de resposta é a prova de vida do watchdog
+                    // (P0-2) e o ping renova a presença no Worker.
+                    // Timer daemon e com nome: a thread não segura o
+                    // processo vivo por si só (no Android quem manda é o
+                    // ciclo de vida do serviço) e aparece identificada
+                    // num thread dump. scheduleAtFixedRate pode disparar
+                    // ticks atrasados em rajada ao sair de uma suspensão
+                    // longa; é inofensivo — o primeiro tick da rajada
+                    // detecta a suspensão e reseta a linha de base, os
+                    // demais só mandam pings extras minúsculos, cada um
+                    // respondido com um pong que renova a prova de vida.
+                    pingTimer = java.util.Timer("muse-relay-ping", true).apply {
+                        scheduleAtFixedRate(object : java.util.TimerTask() {
+                            override fun run() = onPingTick(webSocket)
+                        }, RelayWatchdogPolicy.PING_INTERVAL_MS, RelayWatchdogPolicy.PING_INTERVAL_MS)
+                    }
+                    onStatus("connected")
                 }
             }
+
             override fun onMessage(webSocket: WebSocket, text: String) {
+                // QUALQUER frame de entrada prova que o caminho de
+                // volta está vivo — inclusive um frame malformado
+                // ou de tipo desconhecido. Por isso a marcação vem
+                // antes do parse e fora de qualquer branch: o pong
+                // que o Worker sempre respondeu era ignorado aqui,
+                // e era essa a cegueira do half-open.
+                lastInboundAtMs = SystemClock.elapsedRealtime()
+                if (intentionallyClosed.get()) return
                 // Parse properly: blob payloads are base64 JSON commands.
                 try {
                     val json = org.json.JSONObject(text)
@@ -60,16 +206,116 @@ class RelayClient(
                         // é isso que diz se o Muse está mesmo conectado.
                         "peer-online" -> onPeer(true)
                         "peer-offline" -> onPeer(false)
+                        // hello-ok e pong não carregam estado para o
+                        // app: o papel deles é ser a prova de vida
+                        // registrada acima. Branches explícitos para
+                        // ninguém "limpar" o que parece código morto.
+                        "hello-ok", "pong" -> Unit
                     }
                 } catch (_: Exception) { /* ignore malformed frames */ }
             }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                onStatus("disconnected: ${t.message}")
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                // O relay só manda texto, mas um frame binário
+                // também provaria vida do caminho de volta.
+                lastInboundAtMs = SystemClock.elapsedRealtime()
             }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                // t.message nunca contém o token (são mensagens de
+                // rede/TLS/HTTP do OkHttp), mas o RelayService ainda
+                // mascara o token antes de registrar o detalhe no
+                // histórico, por defesa em profundidade.
+                notifyTerminal("disconnected: ${t.message}")
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onStatus("closed")
+                notifyTerminal("closed")
             }
         })
+    }
+
+    /**
+     * Tick do watchdog (thread do Timer, a cada 25 s): decide se o
+     * silêncio de entrada já prova que o socket está half-open e,
+     * se não, manda o ping que gera o próximo pong.
+     */
+    private fun onPingTick(webSocket: WebSocket) {
+        // Timer já deveria estar cancelado nestes estados; a
+        // checagem cobre um tick que já estava rodando quando o
+        // cancelamento aconteceu (Timer.cancel não interrompe a
+        // tarefa em execução).
+        if (intentionallyClosed.get() || terminalNotified.get()) return
+        val now = SystemClock.elapsedRealtime()
+        val lastTick = lastTickAtMs
+        lastTickAtMs = now
+        if (RelayWatchdogPolicy.tickWasSuspended(now, lastTick)) {
+            // O processo/thread estava congelado (Doze/HyperOS): o
+            // silêncio medido inclui tempo em que nem o ping pôde
+            // sair, logo não prova morte. Reseta a linha de base e
+            // pinga já: se o socket estiver vivo, o pong confirma;
+            // se estiver morto, os próximos 75 s de silêncio — com
+            // a thread acordada — declaram a morte com evidência.
+            lastInboundAtMs = now
+        } else if (RelayWatchdogPolicy.shouldDeclareDead(now, lastInboundAtMs, lastTick)) {
+            // 3 ciclos de ping sem nenhum frame de volta: socket
+            // half-open. cancel() aborta na hora; close(1000)
+            // esperaria o eco do handshake de um peer que não
+            // responde mais, e o socket (e a sala no relay)
+            // ficaria pendurado.
+            notifyTerminal(
+                "disconnected: sem resposta do relay (watchdog de half-open)",
+                abortSocket = webSocket
+            )
+            return
+        }
+        // send() false num ping minúsculo = fila cheia (16 MiB de
+        // blobs enfileirados sem escoar) ou socket fechado/falhado:
+        // nos dois casos o caminho está morto na prática, mesmo
+        // que ainda chegue algum frame atrasado. Declara já, sem
+        // esperar o timeout de silêncio.
+        val sent = try {
+            webSocket.send("""{"type":"ping"}""")
+        } catch (_: Exception) {
+            false
+        }
+        if (!sent) {
+            notifyTerminal(
+                "disconnected: falha ao enviar ping ao relay (socket morto)",
+                abortSocket = webSocket
+            )
+        }
+    }
+
+    /**
+     * Aviso terminal único deste cliente: cancela o timer de ping
+     * (ele não pode continuar pingando um socket morto — era um
+     * dos vazamentos do defeito original), aborta o socket se
+     * pedido e chama onStatus. Só o primeiro chamador (watchdog,
+     * onFailure ou onClosed) passa; os demais retornam em
+     * silêncio. Se disconnect() intencional já aconteceu, ninguém
+     * avisa.
+     */
+    private fun notifyTerminal(status: String, abortSocket: WebSocket? = null) {
+        synchronized(stateLock) {
+            if (intentionallyClosed.get()) return
+            if (!terminalNotified.compareAndSet(false, true)) return
+            cancelPingTimer()
+            if (abortSocket != null) {
+                // cancel() faz o OkHttp descartar a fila e chamar
+                // onFailure na thread reader; essa chamada disputa
+                // este mesmo lock e depois perde no compareAndSet
+                // acima, sem segundo aviso. cancel() não espera o
+                // listener, então não há deadlock com o lock preso.
+                try { abortSocket.cancel() } catch (_: Exception) { /* já morto */ }
+            }
+            onStatus(status)
+        }
+    }
+
+    private fun cancelPingTimer() {
+        try { pingTimer?.cancel() } catch (_: Exception) { /* já cancelado */ }
+        pingTimer = null
     }
 
     fun sendBlob(base64Data: String) {
@@ -77,8 +323,17 @@ class RelayClient(
     }
 
     fun disconnect() {
-        pingTimer?.cancel()
-        pingTimer = null
-        socket?.close(1000, "done")
+        // Marca ANTES de fechar, sob o mesmo lock da decisão
+        // terminal: depois daqui, watchdog/onFailure/onClosed não
+        // avisam mais nada (ver intentionallyClosed/stateLock).
+        synchronized(stateLock) {
+            intentionallyClosed.set(true)
+        }
+        cancelPingTimer()
+        // Close limpo (1000): o relay marca presença offline e o
+        // Muse recebe peer-offline. Aqui o socket presumivelmente
+        // está vivo — quem aborta com cancel() é só o watchdog,
+        // diante de um socket que já provou não responder.
+        try { socket?.close(1000, "done") } catch (_: Exception) { /* já morto */ }
     }
 }

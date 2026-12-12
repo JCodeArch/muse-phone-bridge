@@ -44,6 +44,13 @@ class RelayService : Service() {
         const val KEY_EXCHANGE_MAX_RETRIES = 3
     }
 
+    // Cliente da conexão atual. @Volatile porque é escrito na main
+    // (connect/onDestroy/shutdown) e lido nas threads do OkHttp
+    // (guardas de identidade dos callbacks, P0-2) e na thread de
+    // comandos (sendBlobJson): sem visibilidade garantida, um
+    // callback poderia comparar contra um cliente velho e deixar
+    // um socket de época anterior derrubar a conexão nova.
+    @Volatile
     private var relayClient: RelayClient? = null
     // WakeLock parcial: mantém a CPU acordada no Doze para o socket
     // do relay não morrer quando o app sai do foco. A HyperOS mata
@@ -114,7 +121,20 @@ class RelayService : Service() {
         override fun run() {
             if (PairingStore(this@RelayService).isExpired()) {
                 AssistSession.end("key_expired")
-                relayClient?.disconnect()
+                // disconnect() intencional não emite mais onStatus
+                // (P0-2: só morte inesperada avisa, uma vez), então o
+                // estado é limpo aqui: sem isso serverConnected
+                // ficava true com o socket fechado e o guarda de
+                // idempotência de connect() bloqueava qualquer
+                // reconexão nesta instância do serviço. relayClient
+                // é anulado antes do disconnect pela mesma razão da
+                // guarda de identidade em connect().
+                val expiredClient = relayClient
+                relayClient = null
+                serverConnected = false
+                museOnline = false
+                wasServerConnected = false
+                try { expiredClient?.disconnect() } catch (_: Exception) { /* já morto */ }
                 ActivityLog.log(this@RelayService, "Chave expirada. Acesso cortado.")
                 setStatus(
                     "disconnected",
@@ -499,16 +519,25 @@ class RelayService : Service() {
         // MainActivity chama sempre no onCreate) derrubava a conexão
         // ativa e criava um CryptoChannel novo — e o canal E2E do
         // Muse morria sem aviso (o deadlock de re-handshake de
-        // 2026-12-09).
+        // 2026-12-09). Este guarda só é seguro porque o watchdog de
+        // half-open (P0-2, RelayWatchdog.kt) derruba serverConnected
+        // quando a conexão morre em silêncio: antes, um socket
+        // half-open mantinha serverConnected=true para sempre e
+        // este return bloqueava qualquer reconnect.
         if (serverConnected && relayClient != null) return
         // Um reconnect agendado não pode matar a conexão nova.
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         reconnectRunnable = null
         // Fecha o cliente anterior antes de criar o novo: sem isso os
         // sockets órfãos se acumulam (cada connect() criava um
-        // RelayClient novo sem fechar o anterior).
-        try { relayClient?.disconnect() } catch (_: Exception) { /* já morto */ }
+        // RelayClient novo sem fechar o anterior). relayClient é
+        // anulado ANTES do disconnect: qualquer callback tardio do
+        // cliente velho (onClosed/onFailure/watchdog) falha na
+        // guarda de identidade e é ignorado, em vez de derrubar o
+        // estado da conexão que está nascendo.
+        val previousClient = relayClient
         relayClient = null
+        try { previousClient?.disconnect() } catch (_: Exception) { /* já morto */ }
         // Cancela o retry de troca de chaves da época anterior.
         keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
         keyExchangeRetryRunnable = null
@@ -524,11 +553,28 @@ class RelayService : Service() {
         val token = PairingStore(this).token()
         val url = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id=$token"
         setStatus("connecting", "Conectando ao Muse...")
+        // Guardas de identidade (P0-2): cada callback captura ESTA
+        // instância de cliente e ignora o evento se ela já não for
+        // o relayClient atual. Sem isso, um socket velho — fechado
+        // tarde, ou declarado morto pelo watchdog depois de um novo
+        // connect() — derrubava serverConnected/museOnline da
+        // conexão nova, agendava reconnect por cima dela ou injetava
+        // um blob de uma época E2E anterior. O clientRef existe
+        // porque as lambdas precisam referenciar o cliente que ainda
+        // está sendo construído; ele é preenchido logo abaixo,
+        // antes de client.connect(), e o construtor do RelayClient
+        // não invoca callback nenhum — nenhum callback pode rodar
+        // com clientRef ainda nulo.
+        var clientRef: RelayClient? = null
         val client = RelayClient(
             relayUrl = url,
             deviceId = token,
-            onBlob = { data -> onRelayBlob(data) },
-            onStatus = { status ->
+            onBlob = onBlob@{ data ->
+                if (relayClient !== clientRef) return@onBlob
+                onRelayBlob(data)
+            },
+            onStatus = onStatus@{ status ->
+                if (relayClient !== clientRef) return@onStatus
                 when {
                     status == "connected" -> {
                         reconnectAttempt = 0
@@ -545,8 +591,36 @@ class RelayService : Service() {
                     }
                     status.startsWith("disconnected") || status == "closed" -> {
                         if (wasServerConnected) {
+                            // Registra a razão quando o status traz
+                            // detalhe ("disconnected: <razão>", ex.:
+                            // o watchdog de half-open): sem isso, o
+                            // histórico não distingue queda de rede,
+                            // watchdog e erro de TLS, e o diagnóstico
+                            // vira chute. O token é mascarado por
+                            // defesa em profundidade — o detalhe vem
+                            // de mensagens nossas ou do OkHttp, mas o
+                            // histórico é persistido e exibido na tela,
+                            // e o token NUNCA pode ir parar lá. Só
+                            // registra na transição conectado->caído
+                            // (wasServerConnected): tentativas de
+                            // reconnect que falham em sequência não
+                            // inundam o histórico.
+                            val detail = status.removePrefix("disconnected")
+                                .removePrefix(":").trim()
+                            val safeDetail = if (detail.isEmpty()) {
+                                ""
+                            } else {
+                                val currentToken = PairingStore(this).token()
+                                val masked = if (currentToken.isNotEmpty()) {
+                                    detail.replace(currentToken, "***")
+                                } else {
+                                    detail
+                                }
+                                " ($masked)"
+                            }
                             ActivityLog.log(
-                                this, "Conexão com o servidor perdida. Tentando reconectar..."
+                                this,
+                                "Conexão com o servidor perdida$safeDetail. Tentando reconectar..."
                             )
                         }
                         wasServerConnected = false
@@ -558,7 +632,8 @@ class RelayService : Service() {
                     else -> setStatus("connecting", "Conexão: $status")
                 }
             },
-            onPeer = { online ->
+            onPeer = onPeer@{ online ->
+                if (relayClient !== clientRef) return@onPeer
                 museOnline = online
                 if (online) {
                     // O countdown da chave começa na primeira conexão do Muse.
@@ -584,12 +659,27 @@ class RelayService : Service() {
             },
             watchId = WatchId.get(this)
         )
+        clientRef = client
         relayClient = client
         client.connect()
     }
 
+    // Estado da conexão (P0-2): escritos nas threads do OkHttp
+    // (callbacks onStatus/onPeer do RelayClient) e lidos na main
+    // (guarda de idempotência de connect(), updateConnectionStatus)
+    // e no Handler de retry de troca de chaves. Sem @Volatile, a
+    // main podia nunca enxergar a escrita da thread do OkHttp —
+    // serverConnected preso em true era metade do defeito
+    // half-open. @Volatile dá visibilidade; não é preciso trava
+    // porque cada campo tem um único papel de escrita por vez
+    // (callbacks da conexão atual, protegidos pela guarda de
+    // identidade) e as leituras são decisões pontuais, não
+    // operações compostas de ler-modificar-escrever entre threads.
+    @Volatile
     private var serverConnected = false
+    @Volatile
     private var museOnline = false
+    @Volatile
     private var wasServerConnected = false
 
     /** O status só diz "Conectado ao Muse" quando o Muse está mesmo
@@ -1043,7 +1133,17 @@ class RelayService : Service() {
         commandExecutor.execute {
             if (PairingStore(this).isExpired()) {
                 AssistSession.end("key_expired")
-                relayClient?.disconnect()
+                // Mesmo cuidado do expiryChecker (P0-2): disconnect()
+                // intencional não emite onStatus, então o estado é
+                // limpo aqui — sem isso serverConnected ficava true
+                // com o socket fechado e o guarda de connect()
+                // bloqueava qualquer reconexão nesta instância.
+                val expiredClient = relayClient
+                relayClient = null
+                serverConnected = false
+                museOnline = false
+                wasServerConnected = false
+                try { expiredClient?.disconnect() } catch (_: Exception) { /* já morto */ }
                 ActivityLog.log(this, "Chave expirada. Acesso cortado.")
                 setStatus(
                     "disconnected",
