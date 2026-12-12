@@ -2,6 +2,61 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Status honesto e fila de saída, P0-4 (2026-12-12)
+
+> Causa raiz: `sendBlobJson` descartava a mensagem quando o canal
+> E2E não estava pronto (só registrava `send_no_e2e` — o
+> assist-start perdido de 2026-12-09) e descartava em silêncio
+> total quando o socket não existia ou o `send()` falhava. O
+> status dizia "Conectado ao Muse" só com o Muse na sala, mesmo
+> com o canal criptografado caído. Correção: estado visível de
+> fonte única e fila de saída com entrega exatamente-uma-vez na
+> conclusão do canal; nada some sem registro. Sem mudança no
+> cliente Python, no Worker ou no protocolo (sem flag day).
+> Prova sem celular: `test_outbound_queue.py` 53/53 (espelho da
+> política + simulação de fila/descarga) e regressões
+> `test_relay_heartbeat.py` 21/21, `test_e2e_rehandshake.py`
+> 11/11. Kotlin não compilou na VM de desenvolvimento (sem
+> Java/Android SDK); primeira compilação é o `assembleRelease`
+> da CI. Testes R1/R12 no celular real pendentes (ver
+> `docs/TEST_CHECKLIST.md` §11).
+
+### Fixed
+- Status honesto (`ConnectionState.kt`, `RelayService.kt`,
+  `MainActivity.kt`): quatro estados derivados de fonte única —
+  Desconectado / Aguardando o Muse / Preparando canal seguro
+  (Muse na sala, canal E2E ainda não pronto; ponto âmbar) /
+  Conectado ao Muse (só com Muse na sala E canal pronto). O
+  detalhe mostra quantas mensagens aguardam envio na fila.
+  Mensagens transitórias (upload, erro de comando) não fingem
+  mais o estado "connected". Retry de troca de chaves esgotado
+  mostra "canal seguro não respondeu. Toque em Reconectar."
+- Fila de saída (`OutboundQueue.kt`, `RelayService.kt`):
+  resultado de comando com canal caído enfileira em texto puro
+  e é cifrado/entregue exatamente uma vez quando o canal
+  completa (inclusive via retry/re-handshake, sem duplicar).
+  TTL 120 s (progresso de upload 30 s com supersessão;
+  respostas de assistência 30 s); limites de 64 mensagens /
+  2 MiB com rejeição registrada, nunca expulsão silenciosa.
+  Instruções/device-info e assist-start não enfileiram (são
+  regenerados/reenviados na conclusão, com registro do
+  adiamento); chunks de arquivo nunca enfileiram e a falha
+  aborta a transferência com `send-error` registrado.
+  Expiração, fila cheia e limpeza (Muse saiu da sala, chave
+  expirada/revogada, desligar) sempre registram no Histórico e
+  na auditoria. A fila é estática: sobrevive à morte do socket,
+  ao Reconectar manual (stop+start do serviço) e à troca de
+  instância, para entregar na reconexão dentro do TTL; a
+  revogação a limpa porque o token muda (só o hash é guardado),
+  e resultado de instância antiga do pareamento anterior é
+  recusado. Sem Muse na sala a descarga espera, em vez de o
+  blob sumir no relay. Entrada única limitada a 700 KB de texto
+  puro, com margem para envelope+base64 sob o limite de frame.
+- `RelayClient.sendBlob` devolve o resultado do `send()`:
+  socket ausente/morto não descarta mais em silêncio. `crypto`
+  do serviço vira `@Volatile`; `ActivityLog.log` sincronizado
+  para o registro de falha não se perder entre threads.
+
 ## [Unreleased] — Half-open e heartbeat, P0-2/P0-3 (2026-12-12)
 
 > Causa raiz: o app já pingava o relay a cada 25 s e o Worker já
