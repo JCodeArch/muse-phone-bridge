@@ -16,3 +16,7 @@ test-*
 *.nsp
 *.keystore
 __pycache__/
+
+# Ambiente Python local (nunca versionar)
+venv/
+.venv/

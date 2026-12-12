@@ -2,6 +2,32 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Rastreabilidade da build, P0-0 (2026-12-11)
+
+> O reteste de 2026-12-10 não provou nada sobre a #173: a build
+> instalada naquele dia é desconhecida (versionCode 1 / 0.1.0 nas
+> builds #166 e #173, sem como distinguir no celular). A partir
+> daqui, versionCode = número da run do GitHub Actions e
+> versionName = "0.1.<run>", visíveis na UI e no device-info, e
+> cada build registra SHA-256 no resumo da run e no CHANGELOG.
+
+### Added
+- `versionCode`/`versionName` derivados da run do CI
+  (`app/build.gradle.kts`): build local usa 1 / "0.1.0-dev" e
+  nunca deve ser entregue como release.
+- Versão exibida em "Sobre o app" (`MainActivity`) e enviada no
+  `device-info` (`app_version` / `app_version_code`,
+  `RelayService`), para o Muse saber a build instalada.
+- Passo "Record build traceability" no workflow: registra run,
+  versionCode/versionName, commit, SHA-256 e tamanho do APK no
+  resumo da run.
+- Realinhamento (2026-12-12): o clone local e o `main` remoto
+  (`45ed20a`) eram históricos paralelos, sem ancestral comum. O
+  remoto nunca conteve `venv/` (86 arquivos, zero `venv/`); o
+  `venv/` existia só na linhagem local antiga. O P0-0 foi reaplicado
+  sobre `45ed20a`, `docs/V3_IOT_CHANNEL.md` foi restaurado do
+  histórico local e `venv/`/`.venv/` entraram no `.gitignore`.
+
 ## [Unreleased] — Correções do re-handshake E2E e da tela acesa na sessão (2026-12-09)
 
 > Diagnóstico do teste do controle remoto de 2026-12-09 (documento
@@ -9,9 +35,21 @@ All notable changes to Muse Phone Bridge.
 > o assist-start se perdeu porque o celular reconectou e o cliente
 > Muse nunca reenviou a troca de chaves (deadlock de re-handshake
 > unilateral), e a sessão morreu em menos de 1 min porque nada
-> mantinha a tela acesa. Correções implementadas no working tree,
-> com revisão do diff e teste Python de re-handshake; ainda sem teste
-> no celular real e sem build.
+> mantinha a tela acesa.
+>
+> Build #173: run 173 do GitHub Actions, 2026-12-09 22:53, commit
+> `45ed20a` (remote `main`), APK `Muse Bridge.apk` com 8.732.669
+> bytes, SHA-256
+> `f406ee358b3a7527949e96fe4117ebab44dd5e33896800b13f771fc3ebc5d5b4`,
+> arquivado em `hidden_files/` do objetivo como
+> `Muse Bridge-173.apk`. O APK prova a origem: o
+> `META-INF/version-control-info.textproto` embutido registra a
+> revisão `45ed20a`, e a assinatura é a chave estável
+> (SHA-256 `59:29:74:99…`). Teste Python de re-handshake 11/11
+> PASS (re-verificado em 2026-12-11). Testes R1, R2 e R4 no celular
+> real continuam pendentes; o reteste de 2026-12-10 é classificado
+> como "build desconhecida", não como falha da #173 — não se sabe
+> qual build estava instalada naquele dia.
 
 ### Fixed
 - Re-handshake E2E bilateral (P0): em `muse_relay_e2e.py`, o
