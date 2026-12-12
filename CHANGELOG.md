@@ -2,6 +2,61 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Half-open e heartbeat, P0-2/P0-3 (2026-12-12)
+
+> Causa raiz: o app já pingava o relay a cada 25 s e o Worker já
+> respondia `pong`, mas o app ignorava o pong e o retorno de
+> `send()`, o timer de ping nunca era cancelado após falha e
+> `serverConnected` (sem `@Volatile`) ficava `true` para sempre num
+> socket half-open — nenhum reconnect nascia. Do lado Muse, o
+> cliente nunca pingava: em espera longa o Worker o despejava por
+> silêncio (> 60 s) e ele só percebia no timeout, ou nunca. Sem
+> mudança funcional no Worker (ping/pong já existia; só um
+> comentário falso corrigido, deploy opcional) e sem flag day:
+> cliente/app antigos e novos funcionam contra o Worker atual.
+> Prova sem celular: `test_relay_heartbeat.py` 21/21 PASS contra
+> Worker falso local (inclui espera de 66 s com ping de produção
+> contra stale de 60 s) e `test_e2e_rehandshake.py` 11/11 de novo.
+> Kotlin não compilou na VM de desenvolvimento (sem Java/Android
+> SDK); primeira compilação é o `assembleRelease` da CI. Testes
+> R6/R7 no celular real pendentes (ver `docs/TEST_CHECKLIST.md`
+> §10).
+
+### Fixed
+- Watchdog de half-open no app (`RelayWatchdog.kt`,
+  `RelayClient.kt`): todo frame de entrada (pong, blob,
+  peer-online/offline, hello-ok) é prova de vida; 75 s de silêncio
+  (3 ciclos de ping) declaram a conexão morta, abortam o socket
+  com `cancel()` e avisam uma única vez para o reconnect agendar.
+  Tick atrasado por suspensão do processo (Doze/HyperOS) não
+  declara morte: reseta a linha de base e revalida com evidência
+  fresca. `send()` retornando `false` (ping/hello) declara morte
+  na hora. Timer de ping cancelado em qualquer morte (antes
+  pingava um socket morto para sempre); aviso terminal único por
+  cliente; `disconnect()` intencional não emite mais `closed`
+  (expiração de chave, shutdown e troca de cliente não agendam
+  reconnect espúrio) e o estado é limpo explicitamente nesses
+  caminhos.
+- Estado de conexão com visibilidade entre threads
+  (`RelayService.kt`): `@Volatile` em `serverConnected`,
+  `museOnline`, `wasServerConnected` e `relayClient`; guardas de
+  identidade nos callbacks (socket velho não derruba a conexão
+  nova nem injeta blob de época antiga); razão da queda registrada
+  no Histórico (com o token mascarado).
+- Heartbeat e falha rápida no cliente Python
+  (`muse_relay_e2e.py`): thread de ping a cada 25 s após o
+  hello-ok (transporte puro — não toca E2E/seq/HMAC, não chega ao
+  telefone, não conta no rate limit do app); silêncio de entrada
+  > 75 s, socket fechado/despejado e frame de erro do Worker
+  levantam `RelayClosedError` na hora, com código/razão quando o
+  relay os manda. `RelayClosedError` herda de `PeerOfflineError`
+  (assist/organize propagam sem engolir até o deadline) e de
+  `websocket.WebSocketException` (batch upload continua
+  reconectando). A janela legada de timeout do `recv_obj` é
+  preservada mesmo com pongs fluindo, para os deadlines dos
+  chamadores continuarem sendo checados. Falha no `connect()` não
+  vaza mais socket/heartbeat segurando a sala.
+
 ## [Unreleased] — Rastreabilidade da build, P0-0 (2026-12-11)
 
 > O reteste de 2026-12-10 não provou nada sobre a #173: a build
