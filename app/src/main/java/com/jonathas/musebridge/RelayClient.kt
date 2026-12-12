@@ -318,8 +318,30 @@ class RelayClient(
         pingTimer = null
     }
 
-    fun sendBlob(base64Data: String) {
-        socket?.send("""{"type":"blob","device_id":"$deviceId","data":"$base64Data"}""")
+    /**
+     * Entrega um blob (base64) ao socket. Devolve true somente se
+     * o OkHttp aceitou a mensagem na fila de escrita dele —
+     * send() false significa socket fechando/fechado/falhado ou
+     * fila acima de 16 MiB, e cliente intencionalmente fechado ou
+     * já declarado morto nem tenta. Antes do P0-4 o retorno era
+     * ignorado e a mensagem sumia sem rastro (metade do defeito
+     * da fila de saída); quem chama agora decide o que fazer com
+     * o false — o RelayService enfileira, registra ou aborta,
+     * conforme o tipo da mensagem.
+     *
+     * true NÃO é "o Muse recebeu": é "entrou na fila do
+     * transporte". Não há ack de blob no protocolo; quem prova
+     * que o caminho de volta está vivo é o watchdog (pong), e
+     * quem prova entrega de chunk é o ack do sendFile.
+     */
+    fun sendBlob(base64Data: String): Boolean {
+        if (intentionallyClosed.get() || terminalNotified.get()) return false
+        val ws = socket ?: return false
+        return try {
+            ws.send("""{"type":"blob","device_id":"$deviceId","data":"$base64Data"}""")
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun disconnect() {

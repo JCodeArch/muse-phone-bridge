@@ -13,6 +13,9 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service that keeps the relay connection alive even when
@@ -20,8 +23,16 @@ import android.os.SystemClock
  * Muse's commands (count / exists / list) and reconnects on failure.
  *
  * Status is written to SharedPreferences "relay_state" so the screen
- * can show it: status = connected | connecting | disconnected,
- * detail = human text, last_command, updated_at (epoch ms).
+ * can show it: status = connected | channel_pending | waiting |
+ * connecting | disconnected (ver ConnectionState.kt — "connected"
+ * só com o Muse na sala E o canal E2E pronto, P0-4), detail =
+ * human text, last_command, updated_at (epoch ms).
+ *
+ * Mensagens para o Muse que não podem sair na hora (canal caído,
+ * socket morto) esperam na fila de saída (OutboundQueue.kt) em
+ * texto puro e são cifradas na descarga, com as chaves/seq da
+ * época em que saem; o que não pode esperar (instruções, chunk de
+ * arquivo, assist-start) falha com registro, nunca em silêncio.
  *
  * Commands travel as E2E-encrypted envelopes (protocol v2,
  * CryptoChannel: ECDH + AES-256-GCM + HMAC + anti-replay) over TLS
@@ -42,6 +53,44 @@ class RelayService : Service() {
          *  e máximo de tentativas (ver scheduleKeyExchangeRetry). */
         const val KEY_EXCHANGE_RETRY_MS = 5_000L
         const val KEY_EXCHANGE_MAX_RETRIES = 3
+        /** Varredura da fila de saída (P0-4): de quanto em quanto
+         *  tempo as entradas vencidas são expiradas e registradas
+         *  enquanto a fila não estiver vazia. 15 s é metade do
+         *  menor TTL (30 s), então uma entrada vencida é registrada
+         *  no máximo ~15 s depois de vencer, sem acordar o handler
+         *  à toa com a fila vazia (a varredura para de se agendar). */
+        const val OUTBOUND_SWEEP_MS = 15_000L
+        /** Espera mínima na fila para a entrega merecer linha no
+         *  Histórico e evento de audit (P0-4). Com o canal pronto,
+         *  toda mensagem QUEUE passa por offer+descarga imediata:
+         *  registrar cada uma inundaria o Histórico (100 entradas)
+         *  e o audit (1000) com "entregue" de rotina, empurrando
+         *  para fora justamente os registros de falha. Só quem
+         *  esperou de verdade — canal caído, reconnect — é
+         *  registrado como descarga da fila. */
+        const val OUTBOUND_FLUSH_LOG_MIN_WAIT_MS = 2_000L
+
+        // Fila de saída (P0-4) e seu estado de descarga: ESTÁTICOS,
+        // sobrevivem à troca de instância do serviço. O botão
+        // Reconectar faz stopService + startForegroundService — se
+        // a fila morasse na instância, o onDestroy a limparia e o
+        // resultado guardado nunca chegaria, justamente no fluxo
+        // que o R1/R12 exercitam. A revogação faz o mesmo
+        // stop+start, mas troca o token: a fila guarda o HASH do
+        // token sob o qual foi enchida (queueTokenHash, nunca o
+        // token) e a instância nova limpa com registro se o hash
+        // não conferir (checkOutboundQueueToken). Desligar
+        // (shutdown), chave expirada e Muse fora da sala limpam
+        // explicitamente. Morte do processo perde a fila sem
+        // registro — persistir texto puro em disco seria pior
+        // (ver OutboundQueue.kt).
+        private val outboundQueue = OutboundQueue()
+        private val flushingOutbound = AtomicBoolean(false)
+        private val supersededProgressCount = AtomicInteger(0)
+        private val flushFailureLogged = AtomicBoolean(false)
+        private val outboundSweepScheduled = AtomicBoolean(false)
+        @Volatile
+        private var queueTokenHash: String? = null
     }
 
     // Cliente da conexão atual. @Volatile porque é escrito na main
@@ -74,8 +123,54 @@ class RelayService : Service() {
     private var keyExchangeRetryCount = 0
     private var reconnectRunnable: Runnable? = null
     // Canal E2E da conexão atual: chaves efêmeras por conexão, novas
-    // a cada connect(). Ver CryptoChannel.
+    // a cada connect(). Ver CryptoChannel. @Volatile (P0-4): é
+    // escrito na main (connect) e lido nas threads do OkHttp
+    // (onRelayBlob, retry de troca de chaves via handler), na thread
+    // de comandos (sendBlobJson) e no listener de assistência. Sem
+    // visibilidade garantida, uma thread podia cifrar — ou julgar o
+    // canal pronto — com o canal de uma época anterior. O estado
+    // interno do canal (ready, contadores) já é @Volatile/
+    // @Synchronized no próprio CryptoChannel.
+    @Volatile
     private var crypto = CryptoChannel()
+    // Fila de saída e estado de descarga moram no companion
+    // (estáticos, sobrevivem ao Reconectar — ver lá). A varredura
+    // é desta instância: o Runnable roda no handler dela e é
+    // cancelado no onDestroy; a instância nova reagenda se a fila
+    // herdada não estiver vazia. O flag de agendamento é estático
+    // para duas instâncias não agendarem varreduras duplicadas, e
+    // o onDestroy o reseta ao cancelar.
+    private val outboundSweepRunnable = object : Runnable {
+        override fun run() {
+            // A varredura roda na main thread: uma exceção aqui
+            // derrubaria o app por causa de uma tarefa acessória.
+            // Se algo falhar, o próximo enqueue/descarga reagenda.
+            try {
+                runSweep()
+            } catch (_: Exception) { /* varredura é acessória */ }
+        }
+
+        private fun runSweep() {
+            outboundSweepScheduled.set(false)
+            val expired = outboundQueue.expire(SystemClock.elapsedRealtime())
+            if (expired.isNotEmpty()) registerExpiredOutbound(expired)
+            if (outboundQueue.size > 0) {
+                // Rede de segurança da descarga: se uma descarga
+                // falhou no meio (socket morrendo) e nenhum gatilho
+                // novo chegou — sem enqueue novo, sem conclusão de
+                // canal —, a fila ficaria parada até o TTL mesmo com
+                // o canal já recuperado. A varredura tenta de novo;
+                // a guarda única e o registro por episódio evitam
+                // duplicação e spam de Histórico.
+                tryFlushOutbound()
+                scheduleOutboundSweep()
+            } else {
+                flushFailureLogged.set(false)
+                auditSupersededProgress()
+            }
+            updateConnectionStatus()
+        }
+    }
     // Fila única de execução de comandos (V-F): um comando por vez,
     // sem criar uma Thread nova por comando. Acks continuam fora
     // daqui (onRelayBlob roda na thread do OkHttp), então um envio
@@ -134,6 +229,12 @@ class RelayService : Service() {
                 serverConnected = false
                 museOnline = false
                 wasServerConnected = false
+                // A fila morre com a chave (P0-4): resultado guardado
+                // não pode ser entregue depois, sob uma chave nova.
+                // O assist-ended do AssistSession.end acima ainda
+                // teve a chance de sair na descarga imediata; o que
+                // restou é registrado como não entregue.
+                clearOutboundQueue("key_expired", "chave expirada")
                 try { expiredClient?.disconnect() } catch (_: Exception) { /* já morto */ }
                 ActivityLog.log(this@RelayService, "Chave expirada. Acesso cortado.")
                 setStatus(
@@ -191,7 +292,7 @@ class RelayService : Service() {
             withStopAction(
                 museNotification()
                     .setContentTitle("Muse Bridge")
-                    .setContentText("Conectado ao Muse, aguardando comandos.")
+                    .setContentText("Muse Bridge ativo.")
             ).build()
         )
         try {
@@ -207,6 +308,13 @@ class RelayService : Service() {
             // cair no Doze, e a isenção de bateria cobre o resto.
             wakeLock = null
         }
+        // Fila de saída herdada de uma instância anterior (P0-4):
+        // se o pareamento foi revogado, o token mudou e o que
+        // estava guardado é limpo com registro; se foi só um
+        // Reconectar, a fila continua e a varredura volta a rodar.
+        checkOutboundQueueToken()
+        instanceQueueTokenHash = queueTokenHash
+        if (outboundQueue.size > 0) scheduleOutboundSweep()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -236,6 +344,23 @@ class RelayService : Service() {
         keyExchangeRetryRunnable = null
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         reconnectRunnable = null
+        // A fila de saída NÃO morre com a instância (P0-4): ela é
+        // estática e atravessa o Reconectar (stop+start). Quem a
+        // limpa é a revogação (hash do token muda e a instância
+        // nova limpa com registro), a chave expirada, o Muse fora
+        // da sala e o desligar explícito. Aqui só a varredura
+        // desta instância é cancelada, para ela não escrever
+        // status por cima da instância nova.
+        handler.removeCallbacks(outboundSweepRunnable)
+        outboundSweepScheduled.set(false)
+        if (outboundQueue.size > 0) {
+            ActivityLog.log(
+                this,
+                "Serviço reiniciado com ${outboundQueue.size} " +
+                    "mensagem(ns) na fila de saída; a entrega " +
+                    "continua na nova conexão."
+            )
+        }
         // Fecha o socket: sem isso, cada reinício do serviço deixava
         // um socket órfão no relay (o gatilho do deadlock de
         // re-handshake de 2026-12-09).
@@ -332,6 +457,17 @@ class RelayService : Service() {
         try {
             AssistSession.end("user_shutdown")
         } catch (_: Exception) { /* sem sessão ativa */ }
+        // Fila de saída limpa com registro (P0-4), antes de fechar
+        // o socket e matar o processo: o assist-ended acima teve a
+        // descarga imediata como melhor esforço; o resto fica
+        // registrado como não entregue. Sem escrever status — o
+        // processo morre logo abaixo. (O registro usa apply(), como
+        // todo o Histórico: se o killProcess vencer a escrita
+        // assíncrona, esta última linha pode se perder; é o mesmo
+        // risco que o "Bridge desligado" acima já corria.)
+        clearOutboundQueue(
+            "shutdown", "Bridge desligado", updateStatus = false
+        )
         // Close limpo: o relay marca presença offline e o Muse
         // recebe peer-offline. Mesmo que o frame não saia a tempo,
         // o fechamento do socket pelo fim do processo tem o mesmo
@@ -432,7 +568,7 @@ class RelayService : Service() {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         val text = if (working) "Muse trabalhando…"
         else prefs.getString("detail", null)
-            ?: "Conectado ao Muse, aguardando comandos."
+            ?: "Muse Bridge ativo."
         manager.notify(
             2,
             withStopAction(
@@ -462,6 +598,30 @@ class RelayService : Service() {
                     .setContentText(detail)
             ).build()
         )
+    }
+
+    /**
+     * Detalhe transitório (upload iniciado/concluído/recusado, erro
+     * de comando) sem mentir o estado (P0-4). Antes, esses avisos
+     * chamavam setStatus("connected", ...) direto: um upload que
+     * terminava com o canal caído fazia a tela dizer "Conectado ao
+     * Muse" em verde. Agora a chave é a do estado derivado dos
+     * fatos (ConnectionState.derive) e só o detalhe é o aviso —
+     * inclusive com o sufixo da fila, se houver mensagem aguardando
+     * envio, para o aviso transitório não esconder a fila.
+     */
+    private fun setTransientDetail(detail: String) {
+        val state = BridgeConnectionState.derive(
+            serverConnected, museOnline, crypto.ready
+        )
+        val queued = outboundQueue.size
+        val text = if (queued > 0) {
+            val noun = if (queued == 1) "mensagem" else "mensagens"
+            "$detail • $queued $noun aguardando envio"
+        } else {
+            detail
+        }
+        setStatus(state.statusKey, text)
     }
 
     /** Notificação de sessão ativa ("Assistência remota ativa — toque
@@ -544,6 +704,12 @@ class RelayService : Service() {
         keyExchangeRetryCount = 0
         crypto = CryptoChannel()
         if (PairingStore(this).isExpired()) {
+            // Mesma limpeza dos outros caminhos de expiração
+            // (P0-4): nada guardado na fila pode sair sob uma
+            // chave nova. Um connect() comum (reconnect, manual)
+            // NÃO limpa a fila — ela é justamente o que atravessa
+            // a queda do socket e sai na reconexão, dentro do TTL.
+            clearOutboundQueue("key_expired", "chave expirada")
             setStatus(
                 "disconnected",
                 "Chave expirada. Revogue o pareamento para gerar uma nova."
@@ -552,6 +718,7 @@ class RelayService : Service() {
         }
         val token = PairingStore(this).token()
         val url = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id=$token"
+        connecting = true
         setStatus("connecting", "Conectando ao Muse...")
         // Guardas de identidade (P0-2): cada callback captura ESTA
         // instância de cliente e ignora o evento se ela já não for
@@ -582,6 +749,7 @@ class RelayService : Service() {
                         // pode derrubá-la depois.
                         reconnectRunnable?.let { handler.removeCallbacks(it) }
                         reconnectRunnable = null
+                        connecting = false
                         serverConnected = true
                         if (!wasServerConnected) {
                             ActivityLog.log(this, "Conectado ao servidor.")
@@ -618,12 +786,31 @@ class RelayService : Service() {
                                 }
                                 " ($masked)"
                             }
+                            // A fila de saída NÃO é limpa na queda
+                            // do socket (P0-4): o Muse continua
+                            // esperando do outro lado, e o que
+                            // está guardado sai na reconexão,
+                            // dentro do TTL. O registro diz quantas
+                            // mensagens ficaram aguardando, para a
+                            // espera não ser invisível.
+                            val queued = outboundQueue.size
+                            val queueNote = if (queued > 0) {
+                                val noun = if (queued == 1) {
+                                    "mensagem aguardando"
+                                } else {
+                                    "mensagens aguardando"
+                                }
+                                " $queued $noun envio na fila de saída."
+                            } else {
+                                ""
+                            }
                             ActivityLog.log(
                                 this,
-                                "Conexão com o servidor perdida$safeDetail. Tentando reconectar..."
+                                "Conexão com o servidor perdida$safeDetail. Tentando reconectar...$queueNote"
                             )
                         }
                         wasServerConnected = false
+                        connecting = false
                         serverConnected = false
                         museOnline = false
                         updateConnectionStatus()
@@ -653,6 +840,15 @@ class RelayService : Service() {
                 } else {
                     keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
                     keyExchangeRetryRunnable = null
+                    // O Muse saiu da sala: a fila é limpa com
+                    // registro (P0-4). Resultado guardado não vai
+                    // para um processo Muse novo que entre depois
+                    // como se fosse resposta ao que ele pediu — ele
+                    // nem sabe que o comando existiu. (Se uma
+                    // descarga estiver em andamento neste instante,
+                    // o que já entrou no socket não tem volta; a
+                    // limpeza cobre o que ainda está na fila.)
+                    clearOutboundQueue("peer_offline", "Muse desconectou")
                     ActivityLog.log(this, "Muse desconectou.")
                 }
                 updateConnectionStatus()
@@ -681,15 +877,53 @@ class RelayService : Service() {
     private var museOnline = false
     @Volatile
     private var wasServerConnected = false
+    // Tentativa de conexão em curso (P0-4): o derive() não tem
+    // estado "connecting" (ele deriva de fatos, e "tentando" é um
+    // fato do momento), mas sem este flag um enqueue durante a
+    // tentativa sobrescrevia "Conectando ao Muse..." por
+    // "Desconectado" até o callback do socket corrigir. Ligado no
+    // connect(), desligado nos callbacks connected/disconnected.
+    @Volatile
+    private var connecting = false
+    // Hash do token desta instância (P0-4), capturado no onCreate.
+    // Se o pareamento for revogado, a instância nova atualiza o
+    // queueTokenHash estático; uma thread desta instância antiga
+    // ainda executando um comando do pareamento anterior é
+    // recusada ao enfileirar o resultado, porque o hash dela não
+    // confere mais com o da fila.
+    @Volatile
+    private var instanceQueueTokenHash: String? = null
 
-    /** O status só diz "Conectado ao Muse" quando o Muse está mesmo
-     *  na sala; conectado só ao servidor, mostra "Aguardando o Muse...". */
+    /**
+     * Status honesto (P0-4): o estado é derivado dos três fatos
+     * (socket, Muse na sala, canal pronto) pela política pura de
+     * ConnectionState.kt, e o detalhe carrega o tamanho da fila de
+     * saída. "Conectado ao Muse" só sai no estado READY — Muse na
+     * sala com o canal ainda não pronto é "Preparando canal
+     * seguro...", não "conectado". Chamado em toda mudança de fato
+     * ou de tamanho da fila: conexão/queda do socket, peer
+     * online/offline, conclusão do canal, enqueue, descarga,
+     * expiração e limpeza da fila.
+     */
     private fun updateConnectionStatus() {
-        when {
-            !serverConnected -> setStatus("disconnected", "Desconectado do Muse")
-            museOnline -> setStatus("connected", "Conectado ao Muse")
-            else -> setStatus("waiting", "Aguardando o Muse...")
+        if (connecting && !serverConnected) {
+            val queued = outboundQueue.size
+            val suffix = if (queued > 0) {
+                val noun = if (queued == 1) "mensagem" else "mensagens"
+                " • $queued $noun aguardando envio"
+            } else {
+                ""
+            }
+            setStatus("connecting", "Conectando ao Muse...$suffix")
+            return
         }
+        val state = BridgeConnectionState.derive(
+            serverConnected, museOnline, crypto.ready
+        )
+        setStatus(
+            state.statusKey,
+            BridgeConnectionState.detailWithQueue(state, outboundQueue.size)
+        )
     }
 
     private fun scheduleReconnect() {
@@ -708,9 +942,11 @@ class RelayService : Service() {
 
     /** Reenvio da troca de chaves E2E. Se o Muse não responder à
      *  primeira troca (blob perdido, cliente sem o fix de
-     *  re-handshake), o canal nunca completa e tudo que o app manda
-     *  é descartado em silêncio — o assist-start perdido de
-     *  2026-12-09. O Muse responde a cada troca que recebe, então
+     *  re-handshake), o canal nunca completa e nada sai — foi o
+     *  assist-start perdido de 2026-12-09 (hoje a fila de saída
+     *  segura o que pode esperar e o resto falha com registro,
+     *  P0-4, mas sem canal nada é entregue). O Muse responde a
+     *  cada troca que recebe, então
      *  reenviar converge. No máximo 3 tentativas (15 s); depois
      *  disso, o canal só se recupera com uma reconexão. Cancelado
      *  quando o canal completa, quando o Muse desconecta ou num novo
@@ -725,6 +961,25 @@ class RelayService : Service() {
                 keyExchangeRetryCount++
                 if (keyExchangeRetryCount > KEY_EXCHANGE_MAX_RETRIES) {
                     ActivityLog.log(this@RelayService, "Troca de chaves sem resposta após 3 tentativas; canal E2E parado. Toque em Reconectar.")
+                    // Status honesto do canal morto (P0-4): o Muse
+                    // está na sala, mas o canal nunca completou — a
+                    // tela diz isso e pede o Reconectar, em vez de
+                    // ficar em "Preparando canal seguro..." para
+                    // sempre (ou, como antes, "Conectado ao Muse").
+                    // Só escreve channel_pending se os fatos ainda
+                    // forem esses; se o socket caiu no meio, o
+                    // status derivado manda.
+                    val state = BridgeConnectionState.derive(
+                        serverConnected, museOnline, crypto.ready
+                    )
+                    if (state == BridgeConnectionState.CHANNEL_PENDING) {
+                        setStatus(
+                            state.statusKey,
+                            "Muse na sala, mas o canal seguro não respondeu. Toque em Reconectar."
+                        )
+                    } else {
+                        updateConnectionStatus()
+                    }
                     return
                 }
                 ActivityLog.log(this@RelayService, "Troca de chaves sem resposta; reenviando (${keyExchangeRetryCount}/3).")
@@ -805,6 +1060,21 @@ class RelayService : Service() {
                     keyExchangeRetryRunnable = null
                     audit("e2e_established")
                     ActivityLog.log(this, "Canal criptografado estabelecido com o Muse.")
+                    // Descarga da fila ANTES das instruções (P0-4):
+                    // um assist-ended ou resultado guardado durante
+                    // a queda sai antes de instructions/device-info
+                    // e de um eventual assist-start novo, na ordem
+                    // em que os fatos aconteceram. Vale também para
+                    // o re-handshake (wasReady): os contadores
+                    // zeraram, e a fila em texto puro é cifrada com
+                    // o seq da época nova. O retry de troca de
+                    // chaves converge por este mesmo caminho, então
+                    // a descarga espera o retry também. A guarda
+                    // única de tryFlushOutbound faz conclusão
+                    // duplicada (retry + re-handshake) não entregar
+                    // nada duas vezes.
+                    tryFlushOutbound()
+                    updateConnectionStatus()
                     sendMuseInstructions()
                 } else {
                     audit("key_exchange_rejected", "hmac inválido")
@@ -904,8 +1174,9 @@ class RelayService : Service() {
             ActivityLog.log(this, "Instruções enviadas ao Muse.")
             // Se uma sessão já estava ativa quando o canal E2E ficou
             // pronto (o usuário começou antes do Muse conectar), o
-            // assist-start do onSessionStarted foi descartado por não
-            // haver canal; reenvia agora para o Muse conhecer a
+            // assist-start do onSessionStarted não saiu (DEFERRED_
+            // RESEND na fila de saída, P0-4: registrado, não
+            // enfileirado); reenvia agora para o Muse conhecer a
             // sessão (session_id + goal) e poder assinar comandos.
             if (AssistSession.isActive) {
                 val id = AssistSession.sessionId
@@ -931,22 +1202,468 @@ class RelayService : Service() {
         }
     }
 
-    /** Envia um JSON pelo canal E2E (envelope v2 cifrado). Se o canal
-     *  ainda não está pronto, a mensagem é descartada e registrada:
-     *  nada sai em texto depois do handshake. */
-    private fun sendBlobJson(obj: org.json.JSONObject) {
-        val envelope = crypto.encrypt(obj.toString())
-        if (envelope == null) {
-            audit("send_no_e2e")
-            ActivityLog.log(this, "Mensagem descartada: canal E2E não pronto.")
-            return
+    /**
+     * Envia um JSON pelo canal E2E (envelope v2 cifrado), ou guarda
+     * na fila de saída até o canal voltar (P0-4). Nada sai em texto
+     * depois do handshake, e nada some em silêncio: ou a mensagem é
+     * entregue ao transporte, ou espera na fila com TTL, ou a falha
+     * é registrada no audit e no Histórico. Antes, canal não pronto
+     * descartava a mensagem (foi o assist-start perdido de
+     * 2026-12-09) e cliente null/send() false descartava sem rastro
+     * nenhum.
+     *
+     * Devolve true se a mensagem foi enviada ou enfileirada (quem
+     * chama pode seguir como se ela fosse chegar, dentro do TTL) e
+     * false se não foi entregue nem guardada — sempre com registro.
+     * O sendFile usa o false do send-chunk para abortar a
+     * transferência em vez de girar no loop de ack para sempre.
+     *
+     * O destino depende da classificação por cmd (OutboundQueue):
+     * QUEUE/SUPERSEDE enfileiram em texto puro e tentam descarregar
+     * já (com o canal pronto, a descarga é imediata e a fila é só
+     * um desvio de microssegundos); REGENERABLE/DEFERRED_RESEND/
+     * NEVER_QUEUE tentam envio direto e, se não der, falham com
+     * registro próprio — enfileirar qualquer um deles duplicaria
+     * dado regenerado, duplicaria o assist-start ou quebraria o
+     * fluxo de chunks com ack.
+     */
+    private fun sendBlobJson(obj: org.json.JSONObject): Boolean {
+        val cmd = obj.optString("cmd")
+        val text = obj.toString()
+        when (OutboundQueue.classify(cmd)) {
+            OutboundKind.QUEUE, OutboundKind.SUPERSEDE -> {
+                checkOutboundQueueToken()
+                if (instanceQueueTokenHash != queueTokenHash) {
+                    // Instância antiga executando comando do
+                    // pareamento anterior: o resultado não entra na
+                    // fila do pareamento novo.
+                    audit("send_queue_rejected", "cmd=${safeCmd(cmd)} reason=pairing_changed")
+                    ActivityLog.log(
+                        this,
+                        "Mensagem não entregue: o pareamento foi revogado (${safeCmd(cmd)})."
+                    )
+                    return false
+                }
+                val result = outboundQueue.offer(
+                    text = text,
+                    cmd = cmd,
+                    name = obj.optString("name").ifEmpty { null },
+                    nowMs = SystemClock.elapsedRealtime()
+                )
+                if (result.expired.isNotEmpty()) {
+                    registerExpiredOutbound(result.expired)
+                }
+                if (result.superseded.isNotEmpty()) {
+                    supersededProgressCount.addAndGet(result.superseded.size)
+                }
+                if (!result.accepted) {
+                    // Fila cheia ou entrada grande demais: a nova é
+                    // rejeitada e as antigas ficam — nunca o
+                    // contrário em silêncio.
+                    audit(
+                        "send_queue_rejected",
+                        "cmd=${safeCmd(cmd)} reason=${result.rejectReason}"
+                    )
+                    ActivityLog.log(
+                        this,
+                        if (result.rejectReason == "entry_too_large") {
+                            "Mensagem não entregue: grande demais para a fila de saída ($cmd)."
+                        } else {
+                            "Mensagem não entregue: fila de saída cheia ($cmd)."
+                        }
+                    )
+                    updateConnectionStatus()
+                    return false
+                }
+                scheduleOutboundSweep()
+                updateConnectionStatus()
+                tryFlushOutbound()
+                return true
+            }
+            OutboundKind.REGENERABLE,
+            OutboundKind.DEFERRED_RESEND,
+            OutboundKind.NEVER_QUEUE -> {
+                if (trySendDirect(text)) return true
+                val kind = OutboundQueue.classify(cmd)
+                audit(
+                    when (kind) {
+                        OutboundKind.REGENERABLE -> "send_dropped_regenerable"
+                        OutboundKind.DEFERRED_RESEND -> "send_deferred"
+                        else -> "send_failed_no_queue"
+                    },
+                    "cmd=${safeCmd(cmd)}"
+                )
+                ActivityLog.log(
+                    this,
+                    when (kind) {
+                        OutboundKind.REGENERABLE ->
+                            "Mensagem não enviada agora ($cmd): ela é regenerada quando o canal completar."
+                        OutboundKind.DEFERRED_RESEND ->
+                            "Assistência iniciada com o canal ainda não pronto; o aviso ao Muse sai quando o canal completar."
+                        else ->
+                            "Chunk de arquivo não enviado: canal indisponível; a transferência será interrompida."
+                    }
+                )
+                return false
+            }
         }
-        relayClient?.sendBlob(CryptoChannel.b64encode(envelope))
+    }
+
+    /**
+     * Envio direto, sem fila: cifra com o canal da época atual e
+     * entrega ao transporte. False se o canal não está pronto, se
+     * não há cliente, se a cifra falhar ou se o send() do socket
+     * recusar — todos os caminhos que antes descartavam em
+     * silêncio. Uma exceção da cifra depois de o seq avançar deixa
+     * um buraco na sequência, o que o anti-replay do outro lado
+     * aceita (ele rejeita seq <= último visto, não exige seq
+     * contíguo); a mensagem em si é responsabilidade de quem
+     * chamou registrar.
+     */
+    private fun trySendDirect(text: String): Boolean {
+        val channel = crypto
+        val client = relayClient ?: return false
+        // Sem Muse na sala o relay descarta o blob em silêncio:
+        // falhar aqui faz o chamador registrar/adiar, em vez de o
+        // send() aceitar e a mensagem sumir no relay.
+        if (!channel.ready || !serverConnected || !museOnline) {
+            return false
+        }
+        val envelope = try {
+            channel.encrypt(text)
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        return try {
+            client.sendBlob(CryptoChannel.b64encode(envelope))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Descarrega a fila de saída, na ordem, cifrando cada entrada
+     * com as chaves e o seq da época atual — é aqui que o texto
+     * puro guardado vira envelope, então um re-handshake no meio da
+     * espera não invalida nada do que estava guardado.
+     *
+     * Guarda única por CAS: conclusão do canal, retry, re-handshake
+     * e enqueue podem pedir descarga ao mesmo tempo, de threads
+     * diferentes; só um descarrega. Quem perde o CAS retorna sem
+     * fazer nada — seguro porque quem ganhou drena a fila inteira
+     * e, ao liberar a guarda, reverifica: se algo entrou durante a
+     * descarga (o enqueue dessa entrada tentou descarregar e
+     * perdeu o CAS), descarrega de novo. A corrida fecha dos dois
+     * lados: ou a reverificação enxerga a entrada nova, ou o
+     * enqueue enxerga a guarda livre e descarrega ele mesmo.
+     * Conclusão duplicada do canal, portanto, não entrega nada
+     * duas vezes: a segunda descarga encontra a fila vazia (ou
+     * perde o CAS para a primeira).
+     *
+     * A reverificação só repete quando a descarga anterior drenou
+     * a fila (poll devolveu null com o canal pronto). Se ela parou
+     * por falha de transporte ou canal caído, repetir na hora só
+     * martelaria um socket morto; a próxima tentativa vem do
+     * próximo gatilho (enqueue, conclusão do canal ou a varredura
+     * de 15 s).
+     *
+     * Falha no meio: a entrada volta para a cabeça da fila (ordem
+     * preservada) e a descarga para — as seguintes não podem passar
+     * na frente dela. O registro da falha é por episódio
+     * (flushFailureLogged), não por tentativa. Entrada vencida
+     * encontrada na descarga é registrada e pulada; as demais
+     * continuam. Entrega de rotina (canal pronto, espera de
+     * microssegundos) não gera registro de descarga — ver
+     * OUTBOUND_FLUSH_LOG_MIN_WAIT_MS.
+     *
+     * Nunca lança para quem chamou: a conclusão do canal chama a
+     * descarga antes de sendMuseInstructions, e uma exceção aqui
+     * não pode pular as instruções. Por isso cifra e send têm
+     * try/catch próprios e a guarda é liberada em finally.
+     */
+    private fun tryFlushOutbound() {
+        var delivered = 0
+        var longestWaitMs = 0L
+        val expired = mutableListOf<OutboundQueue.Entry>()
+        var failureReason: String? = null
+        while (true) {
+            if (!flushingOutbound.compareAndSet(false, true)) return
+            var drained = false
+            try {
+                while (true) {
+                    val channel = crypto
+                    val client = relayClient
+                    // Sem Muse na sala, o relay descarta o blob
+                    // (não há outro lado): descarregar agora seria
+                    // o descarte silencioso de volta. A fila espera
+                    // peer-online + conclusão do canal.
+                    if (!channel.ready || client == null ||
+                        !serverConnected || !museOnline
+                    ) break
+                    val entry = outboundQueue.poll()
+                    if (entry == null) {
+                        drained = true
+                        break
+                    }
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (entry.isExpired(nowMs)) {
+                        expired.add(entry)
+                        continue
+                    }
+                    val envelope = try {
+                        channel.encrypt(entry.text)
+                    } catch (_: Exception) {
+                        // Cifra lançou (não deveria): a entrada volta
+                        // para a cabeça e a falha é registrada como
+                        // episódio, igual à de transporte. O seq pode
+                        // ter avançado; buraco de seq é aceito pelo
+                        // outro lado (ver trySendDirect).
+                        outboundQueue.requeueHead(entry)?.let {
+                            supersededProgressCount.incrementAndGet()
+                        }
+                        failureReason = "encrypt_error"
+                        break
+                    }
+                    if (envelope == null) {
+                        // Canal trocado no meio (connect() criou um
+                        // CryptoChannel novo, ainda não pronto): a
+                        // entrada espera a próxima época. Não é
+                        // falha, é só cedo demais — sem registro de
+                        // erro, a conclusão do canal descarrega.
+                        outboundQueue.requeueHead(entry)?.let {
+                            supersededProgressCount.incrementAndGet()
+                        }
+                        break
+                    }
+                    val sent = try {
+                        client.sendBlob(CryptoChannel.b64encode(envelope))
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!sent) {
+                        // Transporte recusou (socket morrendo/fechado
+                        // ou fila do OkHttp cheia): volta para a
+                        // cabeça, ordem preservada, e para aqui.
+                        outboundQueue.requeueHead(entry)?.let {
+                            supersededProgressCount.incrementAndGet()
+                        }
+                        failureReason = "transport"
+                        break
+                    }
+                    delivered++
+                    val waitedMs = nowMs - entry.enqueuedAtMs
+                    if (waitedMs > longestWaitMs) longestWaitMs = waitedMs
+                }
+            } finally {
+                flushingOutbound.set(false)
+            }
+            if (!drained) break
+            if (outboundQueue.size == 0 || !crypto.ready ||
+                relayClient == null || !serverConnected || !museOnline
+            ) {
+                break
+            }
+            // Entrou mensagem durante a descarga e o canal segue
+            // pronto: descarrega de novo (ver o cabeçalho).
+        }
+        // Registro é acessório diante da entrega: se o audit ou o
+        // Histórico lançarem, a exceção não pode subir para a
+        // conclusão do canal e pular o sendMuseInstructions (ver o
+        // cabeçalho). Não há como registrar a falha do registro.
+        try {
+            registerFlushOutcome(
+                delivered, longestWaitMs, expired, failureReason
+            )
+        } catch (_: Exception) { /* registro é acessório */ }
+        // Se sobrou fila (falha, canal caído, entrada devolvida à
+        // cabeça), a varredura precisa estar agendada para expirar
+        // e tentar de novo — a varredura anterior pode ter rodado
+        // com a fila momentaneamente vazia durante esta descarga.
+        if (outboundQueue.size > 0) scheduleOutboundSweep()
+        try {
+            updateConnectionStatus()
+        } catch (_: Exception) { /* status é acessório aqui */ }
+    }
+
+    /** Registro do resultado de uma descarga: expiradas, entregues
+     *  e falha (por episódio). Separado de tryFlushOutbound para a
+     *  exceção de registro ficar contida num try/catch só. */
+    private fun registerFlushOutcome(
+        delivered: Int,
+        longestWaitMs: Long,
+        expired: List<OutboundQueue.Entry>,
+        failureReason: String?
+    ) {
+        if (expired.isNotEmpty()) registerExpiredOutbound(expired)
+        if (delivered > 0) {
+            // Só registra a descarga se algo esperou de verdade
+            // (ver OUTBOUND_FLUSH_LOG_MIN_WAIT_MS); o episódio de
+            // falha e a contagem de substituídos zeram de qualquer
+            // forma, porque a fila voltou a andar.
+            if (longestWaitMs >= OUTBOUND_FLUSH_LOG_MIN_WAIT_MS) {
+                val noun = if (delivered == 1) {
+                    "mensagem entregue"
+                } else {
+                    "mensagens entregues"
+                }
+                ActivityLog.log(
+                    this,
+                    "Fila de saída: $delivered $noun ao Muse."
+                )
+                audit("send_queue_flushed", "count=$delivered")
+            }
+            flushFailureLogged.set(false)
+            auditSupersededProgress()
+        } else if (outboundQueue.size == 0) {
+            flushFailureLogged.set(false)
+            auditSupersededProgress()
+        }
+        if (failureReason != null &&
+            flushFailureLogged.compareAndSet(false, true)
+        ) {
+            audit("send_flush_failed", "reason=$failureReason")
+            ActivityLog.log(
+                this,
+                "Falha ao enviar mensagem da fila de saída; ela continua aguardando a próxima tentativa."
+            )
+        }
+    }
+
+    /**
+     * Confere se a fila de saída ainda pertence ao pareamento
+     * atual (P0-4). A fila é estática e atravessa o stop+start do
+     * serviço: no Reconectar o token é o mesmo e ela continua; na
+     * revogação o token muda e o que estava guardado sob a chave
+     * velha é limpo com registro, nunca entregue sob a nova. Só o
+     * HASH do token é guardado (nunca o token). Devolve false se
+     * o pareamento trocou nesta conferência — quem enfileira usa
+     * isso para recusar mensagem de uma instância antiga que
+     * ainda esteja executando um comando do pareamento anterior.
+     */
+    private fun checkOutboundQueueToken(): Boolean {
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest(PairingStore(this).token().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        val stored = queueTokenHash
+        if (stored == null) {
+            queueTokenHash = hash
+            return true
+        }
+        if (stored == hash) return true
+        queueTokenHash = hash
+        clearOutboundQueue("pairing_revoked", "pareamento revogado")
+        return false
+    }
+
+    /** Agenda a varredura da fila, se ela não estiver vazia e já
+     *  não houver uma agendada. A varredura se reagenda enquanto a
+     *  fila não esvaziar e para sozinha quando esvazia. */
+    private fun scheduleOutboundSweep() {
+        if (outboundQueue.size == 0) return
+        if (outboundSweepScheduled.compareAndSet(false, true)) {
+            handler.postDelayed(outboundSweepRunnable, OUTBOUND_SWEEP_MS)
+        }
+    }
+
+    /**
+     * Limpa a fila de saída com registro do que não foi entregue:
+     * contagem e cmds no audit (sem payload, nunca conteúdo) e uma
+     * linha no Histórico com o motivo em linguagem do usuário.
+     * Fila vazia não registra nada — limpar o nada não é evento.
+     *
+     * Quem limpa: Muse saiu da sala (peer-offline), chave expirada
+     * (expiryChecker, handleCommand, connect expirado), shutdown e
+     * revogação (hash do token muda; checkOutboundQueueToken). Quem
+     * NÃO limpa: queda do socket/watchdog, reconnect/connect
+     * comum, Reconectar manual (stop+start do serviço; a fila é
+     * estática) e re-handshake — a fila atravessa esses eventos e
+     * sai na reconexão, dentro do TTL.
+     */
+    private fun clearOutboundQueue(
+        auditReason: String,
+        humanReason: String,
+        updateStatus: Boolean = true
+    ) {
+        val cleared = outboundQueue.clear()
+        handler.removeCallbacks(outboundSweepRunnable)
+        outboundSweepScheduled.set(false)
+        flushFailureLogged.set(false)
+        auditSupersededProgress()
+        if (cleared.isEmpty()) return
+        audit(
+            "send_queue_cleared",
+            "reason=$auditReason count=${cleared.size} " +
+                "cmds=${outboundCmdsSummary(cleared)}"
+        )
+        val noun = if (cleared.size == 1) {
+            "mensagem não entregue"
+        } else {
+            "mensagens não entregues"
+        }
+        ActivityLog.log(
+            this,
+            "Fila de saída limpa ($humanReason): ${cleared.size} $noun."
+        )
+        if (updateStatus) updateConnectionStatus()
+    }
+
+    /** Registra, agrupado, o que venceu na fila sem ser entregue:
+     *  uma linha no Histórico e um evento de audit por lote, não um
+     *  por mensagem. */
+    private fun registerExpiredOutbound(expired: List<OutboundQueue.Entry>) {
+        audit(
+            "send_queue_expired",
+            "count=${expired.size} cmds=${outboundCmdsSummary(expired)}"
+        )
+        val text = if (expired.size == 1) {
+            "Fila de saída: 1 mensagem expirou sem ser entregue " +
+                "(${outboundCmdsSummary(expired)})."
+        } else {
+            "Fila de saída: ${expired.size} mensagens expiraram sem " +
+                "ser entregues (${outboundCmdsSummary(expired)})."
+        }
+        ActivityLog.log(this, text)
+    }
+
+    /** Audita a contagem agregada de progressos substituídos e
+     *  zera o contador. Chamado quando a fila drena, esvazia ou é
+     *  limpa — nunca a cada substituição, que é o comportamento
+     *  normal do upload-progress e inundaria o audit. */
+    private fun auditSupersededProgress() {
+        val count = supersededProgressCount.getAndSet(0)
+        if (count > 0) audit("send_queue_superseded", "count=$count")
+    }
+
+    /** Resumo "cmd=quantidade" de um lote da fila, para audit e
+     *  Histórico — só nomes de comando e contagens, nunca payload.
+     *  O cmd é filtrado para [A-Za-z0-9_-]: ele pode vir do campo
+     *  "cmd" de um comando recebido (resultado e rate_limited
+     *  ecoam a ação), e nome estranho não pode injetar texto no
+     *  registro. */
+    /** Nome de comando seguro para audit/Histórico: só
+     *  [A-Za-z0-9_-]. O cmd pode ecoar a ação de um comando
+     *  recebido (resultado e rate_limited fazem isso), e nome
+     *  estranho não pode injetar texto no registro. */
+    private fun safeCmd(cmd: String): String =
+        cmd.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+            .ifEmpty { "outro" }
+
+    private fun outboundCmdsSummary(entries: List<OutboundQueue.Entry>): String {
+        val counts = linkedMapOf<String, Int>()
+        for (entry in entries) {
+            val safe = safeCmd(entry.cmd)
+            counts[safe] = (counts[safe] ?: 0) + 1
+        }
+        return counts.entries.joinToString(",") { "${it.key}=${it.value}" }
     }
 
     /** Envia um JSON em texto, sem cifrar. Só para a troca de chaves:
      *  antes dela não há chave com que cifrar, e o conteúdo (chave
-     *  pública + HMAC) é público por natureza. */
+     *  pública + HMAC) é público por natureza. O retorno do send é
+     *  ignorado de propósito: se a troca não sair, o
+     *  scheduleKeyExchangeRetry reenvia (e, esgotado o retry, o
+     *  status channel_pending pede o Reconectar) — registrar aqui
+     *  duplicaria o registro do retry. */
     private fun sendPlainBlobJson(obj: org.json.JSONObject) {
         val encoded = CryptoChannel.b64encode(
             obj.toString().toByteArray(Charsets.UTF_8)
@@ -994,11 +1711,36 @@ class RelayService : Service() {
             val base = (0 until totalChunks).firstOrNull { !acked.contains(it) } ?: break
             for (i in base until minOf(base + window, totalChunks)) {
                 if (!acked.contains(i)) {
-                    sendBlobJson(org.json.JSONObject().apply {
+                    // Chunk nunca enfileira (NEVER_QUEUE, P0-4): se
+                    // ele não sai, o canal caiu no meio da
+                    // transferência e o ack nunca vem — sem este
+                    // aborto, o loop abaixo giraria para sempre
+                    // reenviando a janela para um socket morto. O
+                    // send-error, esse sim, enfileira e chega ao
+                    // Muse quando o canal voltar (dentro do TTL),
+                    // para ele não ficar esperando o resto do
+                    // arquivo. (Se o canal estiver half-open ainda
+                    // não detectado, o send() aceita os chunks e o
+                    // aborto só vem quando o watchdog declarar a
+                    // morte, em até ~75 s.)
+                    val chunkSent = sendBlobJson(org.json.JSONObject().apply {
                         put("cmd", "send-chunk")
                         put("index", i)
                         put("data", chunks[i])
                     })
+                    if (!chunkSent) {
+                        clearActionProgress()
+                        ActivityLog.log(
+                            this,
+                            "Envio de arquivo interrompido: canal caiu no meio da transferência (${file.name})."
+                        )
+                        sendBlobJson(org.json.JSONObject().apply {
+                            put("cmd", "send-error")
+                            put("path", path)
+                            put("error", "channel_lost")
+                        })
+                        return
+                    }
                 }
             }
             setActionProgress(
@@ -1048,7 +1790,7 @@ class RelayService : Service() {
         }
         if (isMobileDataUploadBlocked()) {
             ActivityLog.log(this, "Upload recusado: só Wi-Fi (dados móveis desligados para uploads).")
-            setStatus("connected", "Upload recusado: sem Wi-Fi. Libere os dados móveis na aba Drive ou conecte ao Wi-Fi.")
+            setTransientDetail("Upload recusado: sem Wi-Fi. Libere os dados móveis na aba Drive ou conecte ao Wi-Fi.")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
                 put("path", path)
@@ -1059,7 +1801,7 @@ class RelayService : Service() {
         val drive = DriveAccount.driveService(this)
         if (drive == null) {
             ActivityLog.log(this, "Upload recusado: Drive não conectado.")
-            setStatus("connected", "Drive não conectado: conecte no menu do app.")
+            setTransientDetail("Drive não conectado: conecte no menu do app.")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
                 put("path", path)
@@ -1073,7 +1815,7 @@ class RelayService : Service() {
             put("name", file.name)
             put("size", file.length())
         })
-        setStatus("connected", "Enviando ${file.name} ao Drive...")
+        setTransientDetail("Enviando ${file.name} ao Drive...")
         setActionProgress("Enviando ${file.name} ao Drive", 0)
         try {
             var lastSent = -1
@@ -1102,12 +1844,12 @@ class RelayService : Service() {
             ActivityLog.log(this, "Upload concluído: ${file.name}.")
             notifyUpload("Upload concluído", "${file.name} foi enviado ao Drive.")
             triggerCelebration()
-            setStatus("connected", "Upload concluído: ${file.name}")
+            setTransientDetail("Upload concluído: ${file.name}")
         } catch (e: Exception) {
             clearActionProgress()
             ActivityLog.log(this, "Upload falhou: ${file.name} (${e.message}).")
             notifyUpload("Upload falhou", "Não foi possível enviar ${file.name} ao Drive.")
-            setStatus("connected", "Erro no upload: ${e.message}")
+            setTransientDetail("Erro no upload: ${e.message}")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
                 put("path", path)
@@ -1143,6 +1885,9 @@ class RelayService : Service() {
                 serverConnected = false
                 museOnline = false
                 wasServerConnected = false
+                // Fila limpa com registro (P0-4), como no
+                // expiryChecker: nada guardado sai sob chave nova.
+                clearOutboundQueue("key_expired", "chave expirada")
                 try { expiredClient?.disconnect() } catch (_: Exception) { /* já morto */ }
                 ActivityLog.log(this, "Chave expirada. Acesso cortado.")
                 setStatus(
@@ -1278,7 +2023,7 @@ class RelayService : Service() {
                     .putLong("updated_at", System.currentTimeMillis())
                     .apply()
             } catch (e: Exception) {
-                setStatus("connected", "Erro no comando: ${e.message}")
+                setTransientDetail("Erro no comando: ${e.message}")
             } finally {
                 setWorking(false)
             }

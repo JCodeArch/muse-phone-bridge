@@ -72,13 +72,22 @@ class MainActivity : AppCompatActivity() {
         dot.setTextColor(
             when (status) {
                 "connected" -> android.graphics.Color.parseColor("#1E9E4A")
-                "connecting" -> android.graphics.Color.parseColor("#E6A700")
+                // Âmbar: a caminho, mas ainda não é "conectado".
+                // channel_pending (P0-4) é o Muse na sala com o
+                // canal criptografado ainda não pronto — antes ele
+                // aparecia verde como "Conectado ao Muse".
+                // waiting também é âmbar: servidor alcançado, mas
+                // o Muse ainda não está na sala — vermelho é só
+                // para desconectado de verdade.
+                "connecting", "channel_pending", "waiting" ->
+                    android.graphics.Color.parseColor("#E6A700")
                 else -> android.graphics.Color.parseColor("#D32F2F")
             }
         )
         big.text = when (status) {
             "connected" -> "Conectado ao Muse"
             "waiting" -> "Aguardando o Muse..."
+            "channel_pending" -> "Preparando canal seguro..."
             "connecting" -> "Conectando ao Muse..."
             else -> "Desconectado do Muse"
         }
@@ -100,6 +109,8 @@ class MainActivity : AppCompatActivity() {
                     "Muse conectado!"
                 status == "waiting" ->
                     "Conectado ao servidor. Aguardando o Muse responder."
+                status == "channel_pending" ->
+                    "Conectado ao servidor. Preparando o canal seguro com o Muse."
                 status == "disconnected" ->
                     if (detail?.contains("expirada", ignoreCase = true) == true)
                         "Chave expirada. Revogue o pareamento para gerar uma nova."
@@ -114,7 +125,8 @@ class MainActivity : AppCompatActivity() {
                 android.widget.Toast.makeText(this, outcome, android.widget.Toast.LENGTH_LONG).show()
             }
         }
-        if (status == "connected" || status == "waiting" || status == "connecting") startDotPulse(dot)
+        if (status == "connected" || status == "waiting" ||
+            status == "connecting" || status == "channel_pending") startDotPulse(dot)
         else stopDotPulse(dot)
         findViewById<TextView>(R.id.relayLastCommand).text =
             if (lastCommand != null) "Último comando: $lastCommand"
