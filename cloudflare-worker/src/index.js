@@ -4,10 +4,16 @@
 // It never reads file names, paths or contents, and never stores
 // files. No card is needed on Cloudflare's free tier.
 //
-// Security: a room accepts at most ONE "muse" peer at a time. A
-// second hello with role "muse" is rejected (V-G): without this, a
-// second muse would overwrite the first in the role map and start
-// receiving its replies. Stale-socket caveat, fixed 2026-12-08: if
+// Security: a room accepts at most ONE peer per role at a time.
+// A second hello with role "muse" is rejected (V-G): without this,
+// a second muse would overwrite the first in the role map and start
+// receiving its replies. A second "phone" hello instead evicts the
+// old phone socket (F-16, newest wins): the phone's legitimate
+// reconnect hellos while its previous socket may still look alive,
+// so refusing it would lock the real phone out of its own room;
+// entering the room already requires the pairing token either way.
+// Superseded sockets can never reclaim a role by ping/blob.
+// Stale-socket caveat, fixed 2026-12-08: if
 // the first muse's socket died without a clean close, the room held
 // it forever (webSocketClose never fires for a half-dead socket) and
 // every legitimate reconnect was refused. Now a muse socket that has
@@ -39,6 +45,33 @@ const STALE_MUSE_MS = 60_000; // silence after which a muse socket counts as dea
 const PRESENCE_MAX_AGE_MS = 120_000; // stale record flips to offline
 const WATCH_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 
+// Frame size and rate ceilings (F-08, Worker side). Until now the
+// ~1 MiB frame limit the app assumes did not exist here: a peer
+// could send arbitrarily large frames and flood the phone, which
+// audits and logs every invalid blob. Numbers from legitimate use:
+//  - Largest legitimate frame: the app's outbound queue accepts a
+//    700,000-byte plaintext entry (OutboundQueue.MAX_ENTRY_BYTES,
+//    sized exactly so envelope + base64 stays under ~1 MiB);
+//    encrypted and base64-wrapped that is ~933 KB on the wire. A
+//    320 KiB send-chunk frame is ~570 KB. 1 MiB therefore admits
+//    every legitimate frame with headroom and nothing beyond what
+//    the app itself can produce.
+//  - Legitimate frame rate: commands are capped at 20/10 s by the
+//    app; send-chunks and their acks are bounded by the ack window
+//    of 5 over an internet RTT; ping is every 25 s. A token bucket
+//    of 240 burst / 120 per second sustained per socket is far
+//    above that (120 chunks/s would be ~39 MB/s of file data) and
+//    only stops pathological flooding. The app-side cost of
+//    invalid blobs (audit + history per blob) is a separate fix;
+//    this ceiling bounds the blast radius until then.
+// Exceeding either closes the socket with 1008: the sender holds
+// the token, legitimate clients never reach these numbers, and
+// silently dropping frames would corrupt chunk/ack accounting in
+// ways that are harder to diagnose than a clean close + reconnect.
+const MAX_FRAME_BYTES = 1_048_576; // 1 MiB
+const RATE_BUCKET_CAPACITY = 240; // frames
+const RATE_REFILL_PER_SEC = 120; // frames/s sustained
+
 function validWatchId(v) {
   return typeof v === "string" && WATCH_ID_RE.test(v);
 }
@@ -49,6 +82,7 @@ export class RelayRoom {
     this.env = env;
     this.sockets = new Map(); // role -> WebSocket
     this.lastSeen = new Map(); // role -> ms of the last message on that socket
+    this.rateBuckets = new Map(); // WebSocket -> {tokens, updatedAt}
     this.watchId = null;
     // After hibernation the DO instance is recreated but its sockets
     // survive: restore the role map from the persisted attachments,
@@ -87,7 +121,16 @@ export class RelayRoom {
     if (!stub) return;
     const p = stub.fetch(new Request("http://internal/internal/presence", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        // Tripwire, not authentication: the real boundary is the
+        // public fetch below, which refuses /internal/* and
+        // watch:* device_ids, so this route is only reachable via
+        // stub.fetch from a token room (F-06). The header makes a
+        // future routing mistake fail closed instead of silently
+        // reopening the forgeable-presence hole.
+        "x-muse-bridge-internal": "presence-write",
+      },
       body: JSON.stringify({ online }),
     })).catch(() => {});
     if (this.state.waitUntil) {
@@ -97,10 +140,19 @@ export class RelayRoom {
 
   async fetch(request) {
     const url = new URL(request.url);
-    // Internal presence write, issued by a token room via stub.fetch
-    // (never routed from the public fetch below, so no outside
-    // caller can reach it).
+    // Internal presence write, issued by a token room via stub.fetch.
+    // F-06: this used to be reachable from outside as
+    // POST /internal/presence?device_id=watch:<watch_id> — the public
+    // fetch routed any path with a device_id to that room, and the
+    // watch room treated this path as a presence write, so anyone
+    // who knew the (non-secret) watch_id could forge presence. The
+    // public fetch now refuses /internal/* and watch:* device_ids,
+    // so only stub.fetch from a token room reaches this handler;
+    // the header check is a fail-closed tripwire on top.
     if (url.pathname === "/internal/presence" && request.method === "POST") {
+      if (request.headers.get("x-muse-bridge-internal") !== "presence-write") {
+        return new Response("not found", { status: 404 });
+      }
       let body = {};
       try { body = await request.json(); } catch {
         return new Response("bad json", { status: 400 });
@@ -140,11 +192,65 @@ export class RelayRoom {
     try { ws.send(JSON.stringify(obj)); } catch { /* socket fechado */ }
   }
 
+  // Token bucket per socket (F-08). In-memory only: after
+  // hibernation buckets reset, which is fine — the ceiling is a
+  // flood guard, not accounting.
+  rateOk(ws) {
+    const now = Date.now();
+    let bucket = this.rateBuckets.get(ws);
+    if (!bucket) {
+      bucket = { tokens: RATE_BUCKET_CAPACITY, updatedAt: now };
+      this.rateBuckets.set(ws, bucket);
+    }
+    const refill = ((now - bucket.updatedAt) / 1000) * RATE_REFILL_PER_SEC;
+    bucket.tokens = Math.min(RATE_BUCKET_CAPACITY, bucket.tokens + refill);
+    bucket.updatedAt = now;
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
+  }
+
+  // Remove a socket from the role map if it is still the current
+  // one for its role, with the same peer-offline / presence effects
+  // as a clean close. Idempotent: webSocketClose may still fire
+  // after a forced close and must not repeat the effects (in
+  // particular, an evicted old phone must never flip presence
+  // offline after its replacement already flipped it online).
+  dropSocket(ws) {
+    this.rateBuckets.delete(ws);
+    const role = ws.deserializeAttachment()?.role;
+    if (role && this.sockets.get(role) === ws) {
+      this.sockets.delete(role);
+      this.lastSeen.delete(role);
+      if (role === "muse") this.sendTo("phone", { type: "peer-offline" });
+      if (role === "phone") this.updatePresence(false);
+    }
+  }
+
+  // Force-close a socket that violated a ceiling, cleaning the
+  // role map first so the peer sees peer-offline / presence flips
+  // exactly as on a clean disconnect.
+  rejectSocket(ws, reason) {
+    this.dropSocket(ws);
+    try { ws.close(1008, reason); } catch { /* already gone */ }
+  }
+
   async webSocketMessage(ws, raw) {
+    // Size first (cheap, before parse), then rate: a flood of
+    // oversized or unparseable frames is bounded by both (F-08).
+    const frameBytes = typeof raw === "string" ? raw.length : raw.byteLength;
+    if (frameBytes > MAX_FRAME_BYTES) {
+      this.rejectSocket(ws, "frame too large");
+      return;
+    }
+    if (!this.rateOk(ws)) {
+      this.rejectSocket(ws, "rate limit");
+      return;
+    }
     let msg;
-    try { msg = JSON.parse(raw); } catch { ws.close(1008, "bad json"); return; }
+    try { msg = JSON.parse(raw); } catch { this.rejectSocket(ws, "bad json"); return; }
     if (msg.type === "hello") {
-      if (msg.role !== "muse" && msg.role !== "phone") { ws.close(1008, "bad hello"); return; }
+      if (msg.role !== "muse" && msg.role !== "phone") { this.rejectSocket(ws, "bad hello"); return; }
       // One "muse" per room (V-G): a second muse would overwrite the
       // first in the role map and hijack its replies. The same socket
       // re-saying hello (heartbeat re-register) is fine. A muse
@@ -160,9 +266,40 @@ export class RelayRoom {
           this.lastSeen.delete("muse");
         } else {
           ws.send(JSON.stringify({ type: "error", error: "muse already connected" }));
-          ws.close(1008, "muse already connected");
+          this.rejectSocket(ws, "muse already connected");
           return;
         }
+      }
+      // One "phone" per room (F-16), with the opposite discipline
+      // from muse: newest wins, the old socket is evicted. Until
+      // now a second phone hello silently overwrote the role map,
+      // the old socket stayed open, and its next ping/blob stole
+      // the role back (ping/blob re-registered the sender), so two
+      // phone sockets could split-brain the room — commands to one,
+      // replies from the other, presence flapping.
+      // Why not refuse the new phone like muse? The phone is a
+      // singleton app whose legitimate reconnect (Reconectar =
+      // stop+start, network switch, process restart) routinely
+      // hellos while the previous socket still looks alive to the
+      // room — its close may never arrive (half-open zombie) and
+      // its lastSeen may be seconds old. Refusing would lock the
+      // real phone out of its own room until a stale window
+      // expired, for no security gain: entering the room already
+      // requires the pairing token, and a token holder can already
+      // hello as muse and command the phone. The newest phone
+      // hello is the live app instance; the old socket is evicted
+      // with 1008 and, via the superseded guard on ping/blob,
+      // can never reclaim the role. If two app instances somehow
+      // run at once, each eviction is visible in the app history
+      // instead of a silent split-brain.
+      if (msg.role === "phone" && this.sockets.has("phone") && this.sockets.get("phone") !== ws) {
+        const old = this.sockets.get("phone");
+        // Replace in the map before closing the old socket, so its
+        // webSocketClose (whenever it fires) sees it is no longer
+        // current and does not flip presence offline.
+        this.sockets.set("phone", ws);
+        this.rateBuckets.delete(old);
+        try { old.close(1008, "phone replaced"); } catch { /* already gone */ }
       }
       // The phone sends a non-secret watch_id (a random UUID) so its
       // presence can be checked without the pairing token. Missing
@@ -184,49 +321,69 @@ export class RelayRoom {
       }
       return;
     }
-    if (msg.type === "ping") {
+    if (msg.type === "ping" || msg.type === "blob") {
       const role = ws.deserializeAttachment()?.role;
-      if (role) {
-        this.sockets.set(role, ws);
-        this.lastSeen.set(role, Date.now());
+      if (!role) { this.rejectSocket(ws, "no hello"); return; }
+      // Superseded guard (F-16): only the current socket for a role
+      // may act for it. A replaced phone (or any stale socket that
+      // still carries a role attachment) must not reclaim the role
+      // by pinging, refresh presence, or inject blobs — it is
+      // closed so the app instance behind it, if any, reconnects
+      // cleanly and hellos as the newest instead of split-braining.
+      if (this.sockets.get(role) !== ws) {
+        this.rateBuckets.delete(ws);
+        try { ws.close(1008, "superseded"); } catch { /* already gone */ }
+        return;
       }
-      // Heartbeat refreshes the presence record, so a phone that is
-      // alive never looks stale.
-      if (role === "phone") this.updatePresence(true);
-      ws.send(JSON.stringify({ type: "pong" })); return;
-    }
-    if (msg.type === "blob") {
-      const role = ws.deserializeAttachment()?.role;
-      if (!role) { ws.close(1008, "no hello"); return; }
-      this.sockets.set(role, ws);
       this.lastSeen.set(role, Date.now());
+      if (msg.type === "ping") {
+        // Heartbeat refreshes the presence record, so a phone that
+        // is alive never looks stale.
+        if (role === "phone") this.updatePresence(true);
+        ws.send(JSON.stringify({ type: "pong" }));
+        return;
+      }
+      // Blob shape: data is the opaque base64 envelope, always a
+      // string from legitimate clients. Anything else is a broken
+      // or hostile peer; forwarding it would only make the other
+      // side audit/log garbage (F-08).
+      if (typeof msg.data !== "string" ||
+          (msg.device_id !== undefined && typeof msg.device_id !== "string")) {
+        this.rejectSocket(ws, "bad blob");
+        return;
+      }
       const other = this.sockets.get(role === "muse" ? "phone" : "muse");
       if (other) other.send(JSON.stringify({ type: "blob", device_id: msg.device_id, data: msg.data }));
       else ws.send(JSON.stringify({ type: "peer-offline" }));
       return;
     }
-    ws.close(1008, "unknown type");
+    this.rejectSocket(ws, "unknown type");
   }
 
   async webSocketClose(ws) {
-    const role = ws.deserializeAttachment()?.role;
-    if (role && this.sockets.get(role) === ws) {
-      this.sockets.delete(role);
-      this.lastSeen.delete(role);
-      if (role === "muse") this.sendTo("phone", { type: "peer-offline" });
-      if (role === "phone") this.updatePresence(false);
-    }
+    this.dropSocket(ws);
   }
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // F-06: internal routes are never public. Presence writes reach
+    // the watch room only via stub.fetch from a token room, which
+    // bypasses this handler entirely; anything arriving here with
+    // an /internal/ path is an outside caller and gets a plain 404
+    // (the forge was POST /internal/presence?device_id=watch:<id>).
+    if (url.pathname.startsWith("/internal/")) {
+      return new Response("not found", { status: 404 });
+    }
     // Presence check: GET /presence/<watch_id> -> {"online": bool}.
     // No authentication: the answer is just a boolean and the
     // watch_id grants no access. It is routed to the watch room for
-    // that id, never to a token room.
+    // that id, never to a token room. Read-only: only GET.
     if (url.pathname.startsWith("/presence/")) {
+      if (request.method !== "GET") {
+        return new Response("not found", { status: 404 });
+      }
       const watchId = decodeURIComponent(
         url.pathname.slice("/presence/".length)
       ).split("/")[0];
@@ -243,6 +400,13 @@ export default {
     }
     const deviceId = url.searchParams.get("device_id");
     if (!deviceId) return new Response("muse-bridge-relay ok\n");
+    // F-06: watch rooms are reachable only through the presence
+    // read above. A pairing token is never "watch:*", so an
+    // external device_id with that prefix is someone addressing a
+    // presence object directly — refuse it whatever the path.
+    if (deviceId.startsWith("watch:")) {
+      return new Response("not found", { status: 404 });
+    }
     const id = env.RELAY_ROOM.idFromName(deviceId);
     const room = env.RELAY_ROOM.get(id);
     return room.fetch(request);
