@@ -390,8 +390,10 @@ negar/atrasar serviço.
 
 O `watch_id` é um UUID aleatório guardado em prefs comuns
 (`WatchId`), mostrado na aba Início com botão de copiar, enviado no
-`hello` do telefone e dentro do `device-info` cifrado. Não é segredo
-e não dá acesso: `GET /presence/<watch_id>` responde só
+`hello` do telefone e dentro do `device-info` cifrado. (Estado
+pós-Fase B: oculto por padrão, prefs cifradas, rotacionável — §13;
+a sondagem sem autenticação segue por desenho.) Não dá acesso a
+arquivos: `GET /presence/<watch_id>` responde só
 `{"online": bool}`, sem autenticação, com frescor de 120 s. Quem tem
 o `watch_id` pode sondar o padrão online/offline do aparelho
 (F-15) — e o watcher do Muse faz exatamente isso, por desenho.
@@ -496,6 +498,8 @@ lista da UI (e em `BridgeService`, morto). A fronteira real é:
 token + guardas de caminho + permissão "todos os arquivos" do
 Android. A promessa da UI e a fronteira do código divergem — ou a UI
 está errada, ou falta a checagem; decisão do coordenador/Jonathas.
+(Decisão registrada: alcance mantido, UI reescrita honesta na
+Fase B — §13.)
 
 ## 7. Upload ao Drive
 

@@ -516,7 +516,10 @@ build. Registrar versão/build do "Sobre o app" em cada resultado.
 - [ ] **Token/QR (F-11):** aba Chave abre sem QR visível; mostrar
       exige toque, ocultar apaga; trocar de aba/sair da tela
       oculta chave e QR; copiar a chave não mostra o conteúdo na
-      prévia do clipboard (Android 13+). — ⏳ pendente
+      prévia do clipboard (Android 13+). Girar a tela com chave/QR
+      visíveis: volta tudo oculto. Revogar com QR visível: QR some
+      e a chave nova nasce oculta. Chave visível não é selecionável
+      (cópia só pelo botão, marcado sensível). — ⏳ pendente
 - [ ] **watch_id (F-15):** Início mostra o ID oculto; mostrar/
       copiar por toque; watcher continua detectando presença com
       o mesmo ID após atualizar o app (migração preserva). Trocar
@@ -526,12 +529,16 @@ build. Registrar versão/build do "Sobre o app" em cada resultado.
       Arquivos dizem o alcance real (armazenamento compartilhado
       inteiro com acesso liberado; pastas escolhidas são atalhos,
       não limite; sem confirmação por comando no celular) e as
-      abas continuam sem rolagem. — ⏳ pendente
+      abas continuam sem rolagem. Conferir sem corte com fonte do
+      sistema grande: Início com ID visível + "Avisos desligados"
+      + trabalhando, e Chave com QR visível. — ⏳ pendente
 - [ ] **Organização generalizada (P2-5):** pasta de teste com
       arquivos mistos: plano apresentado sem mover nada; executar
       sem aprovar recusa; aprovar e executar move conforme o
       plano, inclassificável em "A revisar", nada sobrescrito.
-      — ⏳ pendente
+      Repetir com >20 arquivos (pacing por comando: nenhum
+      `rate_limited`) e com uma subpasta (sinalizada como não
+      organizada por dentro, conteúdo intacto). — ⏳ pendente
 - [ ] **Notificação abre o app (2026-12-13):** tocar na
       notificação fixa abre o Muse Bridge; idem aviso de
       conexão e de upload concluído/falhou (toque dispensa o
@@ -553,4 +560,6 @@ build. Registrar versão/build do "Sobre o app" em cada resultado.
       perceptível (canal Avisos do Muse). Negar a permissão de
       notificações: a tela inicial mostra "Avisos desligados…"
       junto do detalhe, sem diálogo repetido; conceder faz a
-      linha sumir e o aviso voltar. — ⏳ pendente
+      linha sumir e o aviso voltar. Fechar e reabrir o app com a
+      permissão negada: nenhum diálogo novo (pedido é uma vez só).
+      — ⏳ pendente
