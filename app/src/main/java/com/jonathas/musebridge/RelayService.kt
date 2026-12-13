@@ -49,10 +49,15 @@ class RelayService : Service() {
         /** Ação da notificação "Desligar": fecha o Bridge e limpa o
          *  app da memória (o PendingIntent volta para este serviço). */
         const val ACTION_STOP = "com.jonathas.musebridge.STOP"
-        /** Reenvio da troca de chaves E2E: intervalo entre tentativas
-         *  e máximo de tentativas (ver scheduleKeyExchangeRetry). */
-        const val KEY_EXCHANGE_RETRY_MS = 5_000L
-        const val KEY_EXCHANGE_MAX_RETRIES = 3
+        /** Verificação de expiração da chave: de quanto em quanto
+         *  tempo o expiryChecker confere a validade. Um minuto é o
+         *  compromisso antigo e continua: expiração é evento raro
+         *  e o corte pode atrasar até um ciclo sem dano (o
+         *  handleCommand e o connect() conferem na hora também);
+         *  acordar mais vezes só gastaria bateria. O que o P1-3
+         *  corrige não é o intervalo, é a unicidade do agendamento
+         *  (ver scheduleExpiryChecker). */
+        const val EXPIRY_CHECK_MS = 60_000L
         /** Varredura da fila de saída (P0-4): de quanto em quanto
          *  tempo as entradas vencidas são expiradas e registradas
          *  enquanto a fila não estiver vazia. 15 s é metade do
@@ -91,6 +96,135 @@ class RelayService : Service() {
         private val outboundSweepScheduled = AtomicBoolean(false)
         @Volatile
         private var queueTokenHash: String? = null
+
+        // Espelho de diagnóstico (P1-2): os fatos vivos da conexão
+        // para o snapshot que a MainActivity monta no menu. São
+        // estáticos porque a instância do serviço troca no
+        // Reconectar/revogação e a tela não tem referência à
+        // instância atual; o espelho é atualizado em setStatus()
+        // (toda escrita de status passa por lá) e nas transições
+        // do reenvio de troca de chaves. Nenhum segredo aqui:
+        // booleanos, contadores, instantes e o detalhe que já vai
+        // para a tela. O contador de não entregues é persistido
+        // em SharedPreferences "bridge_diagnostics" (sobrevive à
+        // morte do processo pela HyperOS, que é justamente um dos
+        // cenários que o snapshot precisa diagnosticar); o resto é
+        // do processo e o snapshot diz isso ("neste processo").
+        @Volatile
+        private var diagServiceRunning = false
+        @Volatile
+        private var diagServerConnected = false
+        @Volatile
+        private var diagMuseOnline = false
+        @Volatile
+        private var diagChannelReady = false
+        @Volatile
+        private var diagStatusKey = "disconnected"
+        @Volatile
+        private var diagStatusDetail = "Desconectado do Muse"
+        @Volatile
+        private var diagStatusUpdatedWallMs = 0L
+        @Volatile
+        private var diagRetryActive = false
+        @Volatile
+        private var diagRetryAttempt = 0
+        @Volatile
+        private var diagRetryNextDelayMs = 0L
+        @Volatile
+        private var diagLastKeyExchangeWallMs: Long? = null
+
+        private val undeliveredLock = Any()
+
+        /**
+         * Registra [count] mensagens não entregues e não
+         * regeneráveis (P1-2): rejeitadas da fila, expiradas,
+         * limpas sem entrega, chunk abortado. Instruções/
+         * device-info adiados e assist-start adiado NÃO contam —
+         * são regenerados/reenviados na conclusão do canal, não
+         * perdidos; contá-los inflaria o número com rotina.
+         * [reason] é código curto interno (nunca payload). A
+         * escrita é ler-modificar-escrever sob lock: as falhas
+         * vêm de threads diferentes (comandos, OkHttp, main) e
+         * são raras, então o lock não é caminho quente.
+         */
+        fun registerUndelivered(
+            context: android.content.Context,
+            count: Int,
+            reason: String
+        ) {
+            if (count <= 0) return
+            synchronized(undeliveredLock) {
+                val prefs = context.getSharedPreferences(
+                    "bridge_diagnostics", android.content.Context.MODE_PRIVATE
+                )
+                prefs.edit()
+                    .putInt(
+                        "undelivered_total",
+                        prefs.getInt("undelivered_total", 0) + count
+                    )
+                    .putString("undelivered_last_reason", reason)
+                    .putLong(
+                        "undelivered_last_wall_ms",
+                        System.currentTimeMillis()
+                    )
+                    .apply()
+            }
+        }
+
+        /** Fatos de conexão para o snapshot (P1-2). A fila é lida
+         *  ao vivo (estática, thread-safe); o resto vem do
+         *  espelho. [lastCommand]/[working] vêm das prefs que a
+         *  tela já lê — o último comando pode conter caminho, e
+         *  quem redige é o DiagnosticSnapshot.sanitize. */
+        fun diagnosticState(
+            context: android.content.Context
+        ): ConnectionDiagnostic {
+            val relayPrefs = context.getSharedPreferences(
+                "relay_state", android.content.Context.MODE_PRIVATE
+            )
+            val diagPrefs = context.getSharedPreferences(
+                "bridge_diagnostics", android.content.Context.MODE_PRIVATE
+            )
+            val updatedAt = if (diagServiceRunning) {
+                diagStatusUpdatedWallMs
+            } else {
+                relayPrefs.getLong("updated_at", 0L)
+            }
+            return ConnectionDiagnostic(
+                serviceRunning = diagServiceRunning,
+                statusKey = if (diagServiceRunning) diagStatusKey
+                else relayPrefs.getString("status", "disconnected")
+                    ?: "disconnected",
+                statusDetail = if (diagServiceRunning) diagStatusDetail
+                else relayPrefs.getString("detail", "") ?: "",
+                statusAgeMs = if (updatedAt > 0) {
+                    (System.currentTimeMillis() - updatedAt)
+                        .coerceAtLeast(0L)
+                } else {
+                    null
+                },
+                serverConnected = diagServerConnected,
+                museOnline = diagMuseOnline,
+                channelReady = diagChannelReady,
+                lastKeyExchangeWallMs = diagLastKeyExchangeWallMs,
+                keyExchangeRetryActive = diagRetryActive,
+                keyExchangeRetryAttempt = diagRetryAttempt,
+                keyExchangeNextDelayMs = diagRetryNextDelayMs,
+                outboundQueueSize = outboundQueue.size,
+                outboundQueueBytes = outboundQueue.totalBytes,
+                undeliveredTotal = diagPrefs.getInt(
+                    "undelivered_total", 0
+                ),
+                undeliveredLastReason = diagPrefs.getString(
+                    "undelivered_last_reason", null
+                ),
+                undeliveredLastWallMs = diagPrefs.getLong(
+                    "undelivered_last_wall_ms", 0L
+                ).takeIf { it > 0 },
+                lastCommand = relayPrefs.getString("last_command", null),
+                working = relayPrefs.getBoolean("working", false)
+            )
+        }
     }
 
     // Cliente da conexão atual. @Volatile porque é escrito na main
@@ -119,8 +253,26 @@ class RelayService : Service() {
     // desconectou, novo connect()). Sem o cancelamento, um runnable
     // velho reenvia a troca de chaves de uma época morta ou
     // reconecta por cima de uma conexão nova.
+    //
+    // O estado do reenvio (P1-3) é tocado de três threads: main
+    // (Handler do reenvio, onDestroy, connect via onStartCommand),
+    // OkHttp (onPeer agenda/cancela, onRelayBlob cancela na
+    // conclusão, onStatus cancela na queda) e comandos
+    // (handleCommand cancela na expiração). Por isso tudo passa
+    // por keyExchangeLock e por uma geração: cada agendamento ou
+    // cancelamento incrementa a geração, e o runnable captura a
+    // geração dele — se ela mudou quando ele acorda (ou depois de
+    // enviar), ele não reenvia nem se reagenda. removeCallbacks
+    // sozinho não basta: ele não para um runnable que já começou
+    // a rodar na main enquanto o cancelamento vem do OkHttp.
+    // O lock nunca é segurado durante envio, log ou escrita de
+    // status: só protege os campos abaixo.
+    private val keyExchangeLock = Any()
     private var keyExchangeRetryRunnable: Runnable? = null
     private var keyExchangeRetryCount = 0
+    private var keyExchangeRetryActive = false
+    private var keyExchangeNextDelayMs = 0L
+    private var keyExchangeGeneration = 0
     private var reconnectRunnable: Runnable? = null
     // Canal E2E da conexão atual: chaves efêmeras por conexão, novas
     // a cada connect(). Ver CryptoChannel. @Volatile (P0-4): é
@@ -211,10 +363,31 @@ class RelayService : Service() {
 
     // Verifica a validade da chave a cada minuto: quando expira, o
     // acesso é cortado mesmo com o app conectado.
+    //
+    // Unicidade do agendamento (P1-3): os únicos caminhos que
+    // postam este Runnable são scheduleExpiryChecker() — chamado
+    // pelo onStartCommand (toda partida do serviço: abertura do
+    // app, Reconectar, revogação, reinício por alarme/START_STICKY)
+    // e pelo próprio checker ao se reagendar. Antes, o
+    // onStartCommand postava direto sem removeCallbacks: cada
+    // startForegroundService na MESMA instância (a MainActivity
+    // chama no onCreate dela, e ela recria sem o serviço morrer)
+    // empilhava mais um checker, todos acordando a cada minuto
+    // para sempre. E o onDestroy não removia nenhum: um checker
+    // da instância morta continuava vivo no Handler da main,
+    // segurando a instância e podendo cortar a conexão da
+    // instância nova ao "expirar" por ela. Agora schedule remove
+    // antes de postar (no máximo um agendado por instância) e o
+    // onDestroy remove o dele. onCreate/connect() nunca postaram
+    // o checker — conferido por busca no código.
     private val expiryHandler = Handler(Looper.getMainLooper())
     private val expiryChecker = object : Runnable {
         override fun run() {
             if (PairingStore(this@RelayService).isExpired()) {
+                // Chave expirada mata também o reenvio da troca de
+                // chaves (P1-3): sem isso ele continuaria reenviando
+                // troca com uma chave que não vale mais.
+                cancelKeyExchangeRetry(resetCount = true)
                 AssistSession.end("key_expired")
                 // disconnect() intencional não emite mais onStatus
                 // (P0-2: só morte inesperada avisa, uma vez), então o
@@ -241,10 +414,26 @@ class RelayService : Service() {
                     "disconnected",
                     "Chave expirada. Revogue o pareamento para gerar uma nova."
                 )
+                // Expirada: NÃO se reagenda. O corte já aconteceu e
+                // a chave só volta a valer com revogação (instância
+                // nova, que agenda o checker dela no onStartCommand).
             } else {
-                expiryHandler.postDelayed(this, 60_000)
+                scheduleExpiryChecker()
             }
         }
+    }
+
+    /** Agenda o expiryChecker garantindo no máximo um agendado
+     *  nesta instância (P1-3): remove qualquer post anterior do
+     *  mesmo Runnable antes de postar. Handler.removeCallbacks
+     *  remove TODAS as instâncias daquele Runnable da fila, então
+     *  mesmo que algum caminho futuro poste duas vezes, o próximo
+     *  schedule volta a um só. Só é chamado da main thread
+     *  (onStartCommand e o próprio checker, que roda no Handler
+     *  da main), então não há corrida de agendamento. */
+    private fun scheduleExpiryChecker() {
+        expiryHandler.removeCallbacks(expiryChecker)
+        expiryHandler.postDelayed(expiryChecker, EXPIRY_CHECK_MS)
     }
 
     /** Observa a sessão de assistência: quando começa, avisa o Muse
@@ -279,6 +468,7 @@ class RelayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        diagServiceRunning = true
         AssistSession.addListener(assistListener)
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
@@ -318,12 +508,6 @@ class RelayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Botão PARAR da notificação de sessão ativa: encerra a
-        // sessão sem reconectar (o serviço já está rodando).
-        if (intent?.action == ACTION_STOP_ASSIST) {
-            AssistSession.end("user_stop")
-            return START_STICKY
-        }
         // Ação "Desligar" da notificação: fecha o Bridge e limpa o
         // app da memória. START_NOT_STICKY para o sistema não
         // ressuscitar o serviço depois do desligamento explícito.
@@ -331,8 +515,19 @@ class RelayService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
+        // Toda partida (re)agenda o checker com unicidade (P1-3),
+        // inclusive o PARAR da assistência: ele não reconecta,
+        // mas a expiração da chave continua valendo durante a
+        // sessão. scheduleExpiryChecker remove o post anterior,
+        // então starts repetidos na mesma instância não empilham.
+        scheduleExpiryChecker()
+        // Botão PARAR da notificação de sessão ativa: encerra a
+        // sessão sem reconectar (o serviço já está rodando).
+        if (intent?.action == ACTION_STOP_ASSIST) {
+            AssistSession.end("user_stop")
+            return START_STICKY
+        }
         connect()
-        expiryHandler.postDelayed(expiryChecker, 60_000)
         return START_STICKY
     }
 
@@ -340,10 +535,18 @@ class RelayService : Service() {
 
     override fun onDestroy() {
         AssistSession.removeListener(assistListener)
-        keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
-        keyExchangeRetryRunnable = null
+        cancelKeyExchangeRetry(resetCount = true)
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         reconnectRunnable = null
+        // O checker de expiração desta instância morre com ela
+        // (P1-3): antes ele ficava no Handler da main segurando a
+        // instância morta e podendo cortar a conexão da instância
+        // nova. A instância nova agenda o dela no onStartCommand.
+        expiryHandler.removeCallbacks(expiryChecker)
+        diagServiceRunning = false
+        diagServerConnected = false
+        diagMuseOnline = false
+        diagChannelReady = false
         // A fila de saída NÃO morre com a instância (P0-4): ela é
         // estática e atravessa o Reconectar (stop+start). Quem a
         // limpa é a revogação (hash do token muda e a instância
@@ -491,7 +694,12 @@ class RelayService : Service() {
                 pending.cancel()
             }
         } catch (_: Exception) { /* sem alarme para cancelar */ }
-        // Nenhum reconnect/expiry pendente pode reacordar o serviço.
+        // Nenhum reconnect/expiry/reenvio pendente pode reacordar
+        // o serviço. O cancelamento explícito do reenvio (P1-3)
+        // marca o estado inativo no espelho de diagnóstico antes
+        // de os handlers serem limpos de uma vez.
+        cancelKeyExchangeRetry(resetCount = true)
+        diagServiceRunning = false
         try {
             handler.removeCallbacksAndMessages(null)
             expiryHandler.removeCallbacksAndMessages(null)
@@ -580,10 +788,20 @@ class RelayService : Service() {
     }
 
     private fun setStatus(status: String, detail: String) {
+        // Espelho de diagnóstico (P1-2): toda escrita de status
+        // passa por aqui, então os fatos vivos são republicados
+        // junto — o snapshot nunca lê um estado mais velho que o
+        // último status que a tela viu.
+        diagStatusKey = status
+        diagStatusDetail = detail
+        diagStatusUpdatedWallMs = System.currentTimeMillis()
+        diagServerConnected = serverConnected
+        diagMuseOnline = museOnline
+        diagChannelReady = crypto.ready
         getSharedPreferences("relay_state", MODE_PRIVATE).edit()
             .putString("status", status)
             .putString("detail", detail)
-            .putLong("updated_at", System.currentTimeMillis())
+            .putLong("updated_at", diagStatusUpdatedWallMs)
             .apply()
         if (AssistSession.isActive) {
             setAssistNotification(true)
@@ -698,10 +916,11 @@ class RelayService : Service() {
         val previousClient = relayClient
         relayClient = null
         try { previousClient?.disconnect() } catch (_: Exception) { /* já morto */ }
-        // Cancela o retry de troca de chaves da época anterior.
-        keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
-        keyExchangeRetryRunnable = null
-        keyExchangeRetryCount = 0
+        // Cancela o reenvio de troca de chaves da época anterior
+        // (P1-3): canal novo, contagem nova — o reenvio só volta
+        // quando o Muse entrar na sala nesta época. Cobre também
+        // o ramo de chave expirada logo abaixo.
+        cancelKeyExchangeRetry(resetCount = true)
         crypto = CryptoChannel()
         if (PairingStore(this).isExpired()) {
             // Mesma limpeza dos outros caminhos de expiração
@@ -813,6 +1032,13 @@ class RelayService : Service() {
                         connecting = false
                         serverConnected = false
                         museOnline = false
+                        // Socket caiu: o reenvio da troca de chaves
+                        // para junto (P1-3) — reenviar para um
+                        // socket morto só gastaria tentativas. A
+                        // contagem fica para o snapshot; quando o
+                        // Muse voltar à sala, o reenvio recomeça
+                        // do zero na época nova.
+                        cancelKeyExchangeRetry(resetCount = false)
                         updateConnectionStatus()
                         scheduleReconnect()
                     }
@@ -838,8 +1064,12 @@ class RelayService : Service() {
                     // (ver scheduleKeyExchangeRetry).
                     scheduleKeyExchangeRetry()
                 } else {
-                    keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
-                    keyExchangeRetryRunnable = null
+                    // Muse saiu da sala: é um dos dois fins
+                    // legítimos do reenvio com backoff (P1-3) — o
+                    // outro é o canal completar. A contagem fica
+                    // para o snapshot mostrar quantas tentativas
+                    // houve antes de ele sair.
+                    cancelKeyExchangeRetry(resetCount = false)
                     // O Muse saiu da sala: a fila é limpa com
                     // registro (P0-4). Resultado guardado não vai
                     // para um processo Muse novo que entre depois
@@ -920,9 +1150,18 @@ class RelayService : Service() {
         val state = BridgeConnectionState.derive(
             serverConnected, museOnline, crypto.ready
         )
+        // Detalhe com fila + reenvio (P1-3): no canal pendente a
+        // tela diz que a troca de chaves está sendo reenviada
+        // automaticamente e em que tentativa vai, em vez de um
+        // "Preparando..." sem sinal de vida.
+        val (retryAttempt, retryActive, nextDelayMs) =
+            keyExchangeRetrySnapshot()
         setStatus(
             state.statusKey,
-            BridgeConnectionState.detailWithQueue(state, outboundQueue.size)
+            BridgeConnectionState.detail(
+                state, outboundQueue.size,
+                retryAttempt, retryActive, nextDelayMs
+            )
         )
     }
 
@@ -940,60 +1179,180 @@ class RelayService : Service() {
         handler.postDelayed(runnable, delayMs)
     }
 
-    /** Reenvio da troca de chaves E2E. Se o Muse não responder à
-     *  primeira troca (blob perdido, cliente sem o fix de
-     *  re-handshake), o canal nunca completa e nada sai — foi o
+    /** Reenvio da troca de chaves E2E com backoff, sem desistência
+     *  enquanto o Muse estiver na sala (P1-3, política em
+     *  KeyExchangeRetryPolicy.kt). Se o Muse não responder à
+     *  primeira troca (blob perdido, cliente ocupado, rede
+     *  trocando), o canal nunca completa e nada sai — foi o
      *  assist-start perdido de 2026-12-09 (hoje a fila de saída
      *  segura o que pode esperar e o resto falha com registro,
-     *  P0-4, mas sem canal nada é entregue). O Muse responde a
-     *  cada troca que recebe, então
-     *  reenviar converge. No máximo 3 tentativas (15 s); depois
-     *  disso, o canal só se recupera com uma reconexão. Cancelado
-     *  quando o canal completa, quando o Muse desconecta ou num novo
-     *  connect(). */
+     *  P0-4, mas sem canal nada é entregue). O cliente Python
+     *  responde a cada troca que recebe e reenvia a própria no
+     *  re-handshake, então reenviar converge sem mudar o
+     *  protocolo (sem flag day): a mensagem reenviada é a mesma
+     *  troca de chaves de sempre, com a mesma chave pública desta
+     *  época.
+     *
+     *  Antes eram 3 tentativas em 15 s e depois só o Reconectar
+     *  manual recuperava. Agora: 5 s, 5 s, 10 s, 20 s, teto de
+     *  30 s, até o canal completar ou o Muse sair da sala. A
+     *  fila de saída pode expirar no caminho (TTL 30 s/120 s) —
+     *  decisão consciente do P0-4, registrada na expiração; o
+     *  reenvio continua porque o canal ainda precisa voltar para
+     *  os comandos seguintes.
+     *
+     *  Cancelado (cancelKeyExchangeRetry) quando: o canal
+     *  completa, o Muse sai da sala, o socket cai, um novo
+     *  connect() começa, a chave expira (checker, handleCommand
+     *  ou connect expirado), o pareamento é revogado (hash da
+     *  fila muda ou a instância é destruída no stop+start) e no
+     *  desligar/onDestroy. Nenhum cancelamento deixa a tela em
+     *  "Preparando canal seguro..." sem reenvio atrás: ou o
+     *  estado derivado muda, ou o detalhe pede Reconectar
+     *  (ConnectionState.detail). */
     private fun scheduleKeyExchangeRetry() {
-        keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
-        keyExchangeRetryCount = 0
-        val retry = object : Runnable {
-            override fun run() {
-                keyExchangeRetryRunnable = null
-                if (!museOnline || crypto.ready) return
-                keyExchangeRetryCount++
-                if (keyExchangeRetryCount > KEY_EXCHANGE_MAX_RETRIES) {
-                    ActivityLog.log(this@RelayService, "Troca de chaves sem resposta após 3 tentativas; canal E2E parado. Toque em Reconectar.")
-                    // Status honesto do canal morto (P0-4): o Muse
-                    // está na sala, mas o canal nunca completou — a
-                    // tela diz isso e pede o Reconectar, em vez de
-                    // ficar em "Preparando canal seguro..." para
-                    // sempre (ou, como antes, "Conectado ao Muse").
-                    // Só escreve channel_pending se os fatos ainda
-                    // forem esses; se o socket caiu no meio, o
-                    // status derivado manda.
-                    val state = BridgeConnectionState.derive(
-                        serverConnected, museOnline, crypto.ready
-                    )
-                    if (state == BridgeConnectionState.CHANNEL_PENDING) {
-                        setStatus(
-                            state.statusKey,
-                            "Muse na sala, mas o canal seguro não respondeu. Toque em Reconectar."
-                        )
-                    } else {
-                        updateConnectionStatus()
+        synchronized(keyExchangeLock) {
+            keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
+            keyExchangeGeneration++
+            val generation = keyExchangeGeneration
+            keyExchangeRetryCount = 0
+            keyExchangeRetryActive = true
+            keyExchangeNextDelayMs =
+                KeyExchangeRetryPolicy.delayBeforeRetryMs(1)
+            val retry = object : Runnable {
+                override fun run() {
+                    // Decide sob o lock, age fora dele: envio, log
+                    // e status nunca seguram o lock (eles podem
+                    // chamar de volta para cá via callbacks).
+                    // -2 = geração velha (não faz nada); -1 = os
+                    // fatos mudaram (para e republica o status);
+                    // >= 1 = número desta tentativa.
+                    val attempt: Int = synchronized(keyExchangeLock) {
+                        if (generation != keyExchangeGeneration ||
+                            !keyExchangeRetryActive
+                        ) {
+                            -2
+                        } else if (!museOnline || !serverConnected ||
+                            crypto.ready
+                        ) {
+                            // Os fatos mudaram sem passar por um
+                            // cancelamento explícito (ex.: canal
+                            // completou por outro caminho): o
+                            // reenvio para e o status derivado diz
+                            // o estado real.
+                            keyExchangeRetryActive = false
+                            keyExchangeRetryRunnable = null
+                            publishRetryDiagnosticLocked()
+                            -1
+                        } else {
+                            keyExchangeRetryCount++
+                            keyExchangeNextDelayMs =
+                                KeyExchangeRetryPolicy.delayBeforeRetryMs(
+                                    keyExchangeRetryCount + 1
+                                )
+                            publishRetryDiagnosticLocked()
+                            keyExchangeRetryCount
+                        }
                     }
-                    return
+                    if (attempt == -2) return
+                    if (attempt < 0) {
+                        updateConnectionStatus()
+                        return
+                    }
+                    val sent = try {
+                        sendPlainBlobJson(
+                            crypto.keyExchangeMessage(
+                                PairingStore(this@RelayService).token()
+                            )
+                        )
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (KeyExchangeRetryPolicy.shouldLogRetry(attempt)) {
+                        ActivityLog.log(
+                            this@RelayService,
+                            if (sent) {
+                                "Troca de chaves sem resposta; " +
+                                    "reenviando (tentativa $attempt)."
+                            } else {
+                                "Troca de chaves sem resposta e o " +
+                                    "reenvio não saiu (conexão " +
+                                    "indisponível); tentando de novo " +
+                                    "(tentativa $attempt)."
+                            }
+                        )
+                    }
+                    // Reagenda só se a época continua a mesma: um
+                    // cancelamento durante o envio (canal
+                    // completou, Muse saiu) incrementou a geração
+                    // e este runnable não pode ressuscitar. Um
+                    // reenvio que saiu a mais nessa corrida é
+                    // inofensivo: mesma chave pública, o Muse
+                    // responde e os dois lados completam de novo
+                    // com as mesmas chaves derivadas.
+                    var rescheduled = false
+                    synchronized(keyExchangeLock) {
+                        if (generation == keyExchangeGeneration &&
+                            keyExchangeRetryActive && museOnline &&
+                            serverConnected && !crypto.ready
+                        ) {
+                            keyExchangeRetryRunnable = this
+                            handler.postDelayed(
+                                this, keyExchangeNextDelayMs
+                            )
+                            rescheduled = true
+                        } else if (generation == keyExchangeGeneration) {
+                            keyExchangeRetryActive = false
+                            keyExchangeRetryRunnable = null
+                            publishRetryDiagnosticLocked()
+                        }
+                    }
+                    if (rescheduled) updateConnectionStatus()
                 }
-                ActivityLog.log(this@RelayService, "Troca de chaves sem resposta; reenviando (${keyExchangeRetryCount}/3).")
-                try {
-                    sendPlainBlobJson(
-                        crypto.keyExchangeMessage(PairingStore(this@RelayService).token())
-                    )
-                } catch (_: Exception) { /* socket já morto; o reconnect cuida */ }
-                keyExchangeRetryRunnable = this
-                handler.postDelayed(this, KEY_EXCHANGE_RETRY_MS)
             }
+            keyExchangeRetryRunnable = retry
+            handler.postDelayed(retry, keyExchangeNextDelayMs)
+            publishRetryDiagnosticLocked()
         }
-        keyExchangeRetryRunnable = retry
-        handler.postDelayed(retry, KEY_EXCHANGE_RETRY_MS)
+    }
+
+    /** Cancela o reenvio da troca de chaves (P1-3). Incrementa a
+     *  geração para um runnable já em execução não se reagendar,
+     *  remove o post pendente e marca inativo no espelho de
+     *  diagnóstico. [resetCount] zera a contagem quando a época
+     *  morre de vez (novo connect, expiração, revogação,
+     *  desligar); quando o Muse só saiu da sala ou o socket caiu,
+     *  a contagem fica para o snapshot mostrar quantas tentativas
+     *  houve. Seguro de qualquer thread. */
+    private fun cancelKeyExchangeRetry(resetCount: Boolean) {
+        synchronized(keyExchangeLock) {
+            keyExchangeGeneration++
+            keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
+            keyExchangeRetryRunnable = null
+            keyExchangeRetryActive = false
+            if (resetCount) keyExchangeRetryCount = 0
+            publishRetryDiagnosticLocked()
+        }
+    }
+
+    /** (tentativa, ativo, próximo intervalo) sob o lock, para o
+     *  detalhe do status não ler campos no meio de uma transição. */
+    private fun keyExchangeRetrySnapshot(): Triple<Int, Boolean, Long> =
+        synchronized(keyExchangeLock) {
+            Triple(
+                keyExchangeRetryCount,
+                keyExchangeRetryActive,
+                keyExchangeNextDelayMs
+            )
+        }
+
+    /** Publica o estado do reenvio no espelho de diagnóstico.
+     *  Chamado sempre com keyExchangeLock segurado (daí o nome):
+     *  só escreve @Volatile, nunca chama para fora. */
+    private fun publishRetryDiagnosticLocked() {
+        diagRetryActive = keyExchangeRetryActive
+        diagRetryAttempt = keyExchangeRetryCount
+        diagRetryNextDelayMs = keyExchangeNextDelayMs
     }
 
     private fun notifyConnection(text: String) {
@@ -1051,13 +1410,25 @@ class RelayService : Service() {
                 // são as mesmas quando a chave pública é a mesma, e
                 // os contadores zeram dos dois lados juntos).
                 val wasReady = crypto.ready
-                if (crypto.completeKeyExchange(obj, PairingStore(this).token())) {
+                if (crypto.completeKeyExchange(
+                        obj,
+                        PairingStore(this).token(),
+                        SystemClock.elapsedRealtime(),
+                        System.currentTimeMillis()
+                    )
+                ) {
                     if (wasReady) {
                         audit("e2e_rehandshake")
                         ActivityLog.log(this, "Re-handshake E2E com o Muse.")
                     }
-                    keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
-                    keyExchangeRetryRunnable = null
+                    // Canal completo é um dos fins legítimos do
+                    // reenvio com backoff (P1-3). O instante da
+                    // conclusão vai para o espelho de diagnóstico
+                    // (P1-2): "última troca de chaves completa"
+                    // sem tocar na criptografia.
+                    cancelKeyExchangeRetry(resetCount = true)
+                    diagLastKeyExchangeWallMs = crypto.lastCompletedWallMs
+                        .takeIf { it > 0 }
                     audit("e2e_established")
                     ActivityLog.log(this, "Canal criptografado estabelecido com o Muse.")
                     // Descarga da fila ANTES das instruções (P0-4):
@@ -1238,6 +1609,7 @@ class RelayService : Service() {
                     // pareamento anterior: o resultado não entra na
                     // fila do pareamento novo.
                     audit("send_queue_rejected", "cmd=${safeCmd(cmd)} reason=pairing_changed")
+                    registerUndelivered(this, 1, "pairing_changed")
                     ActivityLog.log(
                         this,
                         "Mensagem não entregue: o pareamento foi revogado (${safeCmd(cmd)})."
@@ -1263,6 +1635,9 @@ class RelayService : Service() {
                     audit(
                         "send_queue_rejected",
                         "cmd=${safeCmd(cmd)} reason=${result.rejectReason}"
+                    )
+                    registerUndelivered(
+                        this, 1, result.rejectReason ?: "queue_rejected"
                     )
                     ActivityLog.log(
                         this,
@@ -1293,6 +1668,12 @@ class RelayService : Service() {
                     },
                     "cmd=${safeCmd(cmd)}"
                 )
+                // Só o chunk conta como não entregue (P1-2):
+                // regenerável/adiado volta na conclusão do canal,
+                // não é perda.
+                if (kind == OutboundKind.NEVER_QUEUE) {
+                    registerUndelivered(this, 1, "send_failed_no_queue")
+                }
                 ActivityLog.log(
                     this,
                     when (kind) {
@@ -1551,6 +1932,11 @@ class RelayService : Service() {
         }
         if (stored == hash) return true
         queueTokenHash = hash
+        // Pareamento trocou (revogação): o reenvio da troca de
+        // chaves da época antiga para aqui também (P1-3), mesmo
+        // se esta instância ainda estiver viva executando um
+        // comando do pareamento anterior.
+        cancelKeyExchangeRetry(resetCount = true)
         clearOutboundQueue("pairing_revoked", "pareamento revogado")
         return false
     }
@@ -1595,6 +1981,7 @@ class RelayService : Service() {
             "reason=$auditReason count=${cleared.size} " +
                 "cmds=${outboundCmdsSummary(cleared)}"
         )
+        registerUndelivered(this, cleared.size, "queue_cleared_$auditReason")
         val noun = if (cleared.size == 1) {
             "mensagem não entregue"
         } else {
@@ -1615,6 +2002,7 @@ class RelayService : Service() {
             "send_queue_expired",
             "count=${expired.size} cmds=${outboundCmdsSummary(expired)}"
         )
+        registerUndelivered(this, expired.size, "queue_expired")
         val text = if (expired.size == 1) {
             "Fila de saída: 1 mensagem expirou sem ser entregue " +
                 "(${outboundCmdsSummary(expired)})."
@@ -1659,16 +2047,16 @@ class RelayService : Service() {
 
     /** Envia um JSON em texto, sem cifrar. Só para a troca de chaves:
      *  antes dela não há chave com que cifrar, e o conteúdo (chave
-     *  pública + HMAC) é público por natureza. O retorno do send é
-     *  ignorado de propósito: se a troca não sair, o
-     *  scheduleKeyExchangeRetry reenvia (e, esgotado o retry, o
-     *  status channel_pending pede o Reconectar) — registrar aqui
-     *  duplicaria o registro do retry. */
-    private fun sendPlainBlobJson(obj: org.json.JSONObject) {
+     *  pública + HMAC) é público por natureza. Devolve se o
+     *  transporte aceitou (P1-3): o reenvio com backoff usa isso
+     *  para registrar "o reenvio nem saiu" em vez de fingir que
+     *  tentou; a troca inicial ignora o retorno porque o reenvio
+     *  cobre a falha dela. */
+    private fun sendPlainBlobJson(obj: org.json.JSONObject): Boolean {
         val encoded = CryptoChannel.b64encode(
             obj.toString().toByteArray(Charsets.UTF_8)
         )
-        relayClient?.sendBlob(encoded)
+        return relayClient?.sendBlob(encoded) ?: false
     }
 
     /** Streams a file to Muse in 320 KB chunks, with a window of 5
@@ -1874,6 +2262,7 @@ class RelayService : Service() {
     private fun handleCommand(plaintextJson: String) {
         commandExecutor.execute {
             if (PairingStore(this).isExpired()) {
+                cancelKeyExchangeRetry(resetCount = true)
                 AssistSession.end("key_expired")
                 // Mesmo cuidado do expiryChecker (P0-2): disconnect()
                 // intencional não emite onStatus, então o estado é

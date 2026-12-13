@@ -639,11 +639,13 @@ class MainActivity : AppCompatActivity() {
     private fun showMenu(anchor: ImageButton) {
         val menu = PopupMenu(this, anchor)
         menu.menu.add("O que o Muse pode fazer")
+        menu.menu.add("Compartilhar diagnóstico")
         menu.menu.add("Revogar pareamento")
         menu.menu.add("Sobre o app")
         menu.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "O que o Muse pode fazer" -> showWhatMuseCanDo()
+                "Compartilhar diagnóstico" -> shareDiagnostic()
                 "Revogar pareamento" -> revokePairing()
                 "Sobre o app" -> AlertDialog.Builder(this)
                     .setTitle("Muse Bridge")
@@ -665,7 +667,7 @@ class MainActivity : AppCompatActivity() {
      *  builds de CI; build local mostra "0.1.0-dev". Usa versionCode
      *  (não longVersionCode) porque o minSdk é 26 e longVersionCode
      *  só existe a partir da API 28. */
-    private fun appVersionText(): String {
+    private fun appVersionParts(): Pair<String, Int> {
         return try {
             val info = if (android.os.Build.VERSION.SDK_INT >=
                 android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -678,9 +680,140 @@ class MainActivity : AppCompatActivity() {
                 packageManager.getPackageInfo(packageName, 0)
             }
             @Suppress("DEPRECATION")
-            "Versão ${info.versionName ?: "desconhecida"} (build ${info.versionCode})"
+            Pair(info.versionName ?: "desconhecida", info.versionCode)
         } catch (_: Exception) {
-            "Versão desconhecida"
+            Pair("desconhecida", -1)
+        }
+    }
+
+    private fun appVersionText(): String {
+        val (name, code) = appVersionParts()
+        return if (code < 0) "Versão desconhecida"
+        else "Versão $name (build $code)"
+    }
+
+    /**
+     * Snapshot de diagnóstico (P1-2): monta o texto no aparelho e
+     * abre o seletor de compartilhamento do Android — o Jonathas
+     * escolhe onde colar (chat com o Muse) e vê o texto antes.
+     * Sem conta, sem upload, sem comando remoto.
+     *
+     * Coleta só metadados e estado: NUNCA lê a chave de
+     * pareamento (pairingStore.token() nem é chamado aqui — só
+     * validade), nunca o e-mail do Drive (só conectado sim/não),
+     * nunca o objetivo/ID da sessão de ajuda, nunca o texto de
+     * tela da auditoria de ajuda e nunca os hashes das cadeias.
+     * A redação final é do DiagnosticSnapshot.sanitize, como
+     * segunda barreira sobre as linhas livres (Histórico pode
+     * conter caminho completo e e-mail de registros antigos).
+     */
+    private fun shareDiagnostic() {
+        try {
+            val nowWallMs = System.currentTimeMillis()
+            val dateFormat = java.text.SimpleDateFormat(
+                "dd/MM/yyyy HH:mm:ss", java.util.Locale("pt", "BR")
+            )
+            val (versionName, versionCode) = appVersionParts()
+            val battery = try {
+                (getSystemService(BATTERY_SERVICE)
+                    as android.os.BatteryManager)
+                    .getIntProperty(
+                        android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY
+                    ).takeIf { it in 0..100 }
+            } catch (_: Exception) {
+                null
+            }
+            val storage = try {
+                android.os.StatFs(
+                    android.os.Environment.getDataDirectory().absolutePath
+                )
+            } catch (_: Exception) {
+                null
+            }
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            val device = DeviceDiagnostic(
+                appVersionName = versionName,
+                appVersionCode = versionCode,
+                androidRelease = android.os.Build.VERSION.RELEASE
+                    ?: "desconhecido",
+                androidSdk = android.os.Build.VERSION.SDK_INT,
+                deviceModel = listOf(
+                    android.os.Build.MANUFACTURER,
+                    android.os.Build.MODEL
+                ).filter { !it.isNullOrBlank() }
+                    .joinToString(" ").ifBlank { "desconhecido" },
+                batteryPct = battery,
+                freeBytes = storage?.availableBytes,
+                totalBytes = storage?.totalBytes,
+                networkLabel = currentNetworkLabel(),
+                batteryOptimizationExempt =
+                    pm.isIgnoringBatteryOptimizations(packageName),
+                allFilesAccess = anyDirectoryAccess.hasAllFilesAccess(),
+                grantedFolderCount = folderGrantStore.all().size,
+                driveConnected = DriveAccount.savedEmail(this) != null &&
+                    DriveAccount.signedInAccount(this) != null,
+                assistServiceEnabled = isAssistServiceEnabled(),
+                assistSessionActive = AssistSession.isActive,
+                assistSessionRemainingMs = AssistSession.remainingMs()
+            )
+            val pairing = PairingDiagnostic(
+                expired = pairingStore.isExpired(),
+                expiryDurationMs = pairingStore.expiryDurationMs(),
+                countdownStarted = pairingStore.countdownStarted(),
+                remainingMs = pairingStore.remainingMs()
+            )
+            val sessionEntries = SessionAuditLog.entries(this)
+            val assistEntries = AssistAuditLog.entries(this)
+            val text = DiagnosticSnapshot.build(
+                generatedAtText = dateFormat.format(
+                    java.util.Date(nowWallMs)
+                ),
+                nowWallMs = nowWallMs,
+                formatWallMs = { wallMs ->
+                    dateFormat.format(java.util.Date(wallMs))
+                },
+                device = device,
+                connection = RelayService.diagnosticState(this),
+                pairing = pairing,
+                historyLines = ActivityLog.entries(this),
+                sessionAudit = sessionEntries.map {
+                    SessionAuditDiagnostic(it.ts, it.event, it.detail)
+                },
+                sessionAuditTotal = sessionEntries.size,
+                sessionAuditChainOk = SessionAuditLog.verifyChain(this),
+                // Sem nodeText e sem sessionId: conteúdo de tela
+                // e ID de sessão não entram no snapshot.
+                assistAudit = assistEntries.map {
+                    AssistAuditDiagnostic(
+                        it.ts, it.cmd, it.packageName, it.result
+                    )
+                },
+                assistAuditTotal = assistEntries.size,
+                assistAuditChainOk = AssistAuditLog.verifyChain(this)
+            )
+            // Registro depois de montar: a geração em si é um
+            // evento auditável, mas não precisa aparecer no
+            // próprio snapshot que ela gerou.
+            SessionAuditLog.log(this, "diagnostic_snapshot_generated")
+            ActivityLog.log(
+                this, "Diagnóstico gerado para compartilhamento."
+            )
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "Diagnóstico Muse Bridge")
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            startActivity(
+                Intent.createChooser(
+                    sendIntent, "Compartilhar diagnóstico"
+                )
+            )
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(
+                this,
+                "Não foi possível gerar o diagnóstico.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
         }
     }
 

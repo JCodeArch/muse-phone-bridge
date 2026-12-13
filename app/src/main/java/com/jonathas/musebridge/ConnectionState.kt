@@ -120,5 +120,62 @@ enum class BridgeConnectionState(
             val noun = if (queuedCount == 1) "mensagem" else "mensagens"
             return "${state.detailBase} • $queuedCount $noun aguardando envio"
         }
+
+        /**
+         * Detalhe completo do status (P1-3): o de [detailWithQueue]
+         * mais, no estado CHANNEL_PENDING, o que o reenvio
+         * automático da troca de chaves está fazendo. Antes do
+         * P1-3 o reenvio desistia após 3 tentativas e o detalhe
+         * pedia Reconectar; agora ele não desiste enquanto o Muse
+         * estiver na sala (KeyExchangeRetryPolicy), então o texto
+         * precisa dizer que está tentando — e quantas vezes já
+         * tentou — em vez de um "Preparando..." eterno sem sinal
+         * de vida, ou de pedir uma ação manual que não é mais
+         * necessária.
+         *
+         * [retryAttempt] é quantos reenvios já saíram nesta época
+         * (0 = só a troca inicial, aguardando a primeira resposta);
+         * [nextRetryDelayMs] é o intervalo até o próximo reenvio
+         * agendado. O texto diz "em até X s" porque o Handler pode
+         * atrasar (Doze/HyperOS) e o detalhe não é reescrito a
+         * cada segundo — prometer o instante exato seria mentir.
+         *
+         * Se [retryActive] for falso com o canal ainda não pronto,
+         * algo parou o reenvio sem mudar os fatos (não deveria
+         * acontecer: todo cancelamento muda o estado derivado) —
+         * aí o detalhe volta a pedir o Reconectar, porque um
+         * canal pendente sem reenvio ativo é um beco sem saída e a
+         * tela tem que dizer isso em vez de fingir progresso.
+         *
+         * Fora de CHANNEL_PENDING o reenvio não aparece: nos
+         * outros estados ele ou já completou (READY) ou não faz
+         * sentido (sem socket/sem Muse), e o detalhe continua o
+         * de sempre — inclusive "Conectado ao Muse" seco no READY,
+         * sem contador grudado depois da recuperação.
+         */
+        fun detail(
+            state: BridgeConnectionState,
+            queuedCount: Int,
+            retryAttempt: Int,
+            retryActive: Boolean,
+            nextRetryDelayMs: Long
+        ): String {
+            val base = detailWithQueue(state, queuedCount)
+            if (state != CHANNEL_PENDING) return base
+            if (!retryActive) {
+                return "$base O reenvio automático parou. " +
+                    "Toque em Reconectar."
+            }
+            val nextSeconds = (nextRetryDelayMs / 1000).coerceAtLeast(1)
+            return if (retryAttempt <= 0) {
+                "$base Aguardando a resposta do Muse; se ela não " +
+                    "vier, a troca de chaves é reenviada " +
+                    "automaticamente em até ${nextSeconds}s."
+            } else {
+                "$base Reenviando a troca de chaves " +
+                    "automaticamente (tentativa $retryAttempt; " +
+                    "próxima em até ${nextSeconds}s)."
+            }
+        }
     }
 }

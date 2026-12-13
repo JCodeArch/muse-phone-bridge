@@ -105,6 +105,24 @@ class CryptoChannel {
     var ready: Boolean = false
         private set
 
+    /** Quando a última troca de chaves completou neste canal
+     *  (P1-2, observabilidade): relógio monotônico
+     *  (elapsedRealtime, para idade sem sofrer ajuste de relógio)
+     *  e relógio de parede (para leitura humana no snapshot de
+     *  diagnóstico). -1 = nunca completou. Só metadado de tempo:
+     *  não toca em chave, seq nem em nada da criptografia. Quem
+     *  fornece os instantes é o RelayService, para este arquivo
+     *  não depender de SystemClock. @Volatile porque a escrita é
+     *  na thread do OkHttp (conclusão da troca) e a leitura é na
+     *  main (montagem do snapshot). */
+    @Volatile
+    var lastCompletedElapsedMs: Long = -1L
+        private set
+
+    @Volatile
+    var lastCompletedWallMs: Long = -1L
+        private set
+
     private var encKey: ByteArray? = null
     private var macKey: ByteArray? = null
     private var outSeq: Long = 0
@@ -127,9 +145,17 @@ class CryptoChannel {
     /** Verifica a chave pública do Muse e deriva as chaves da sessão.
      *  Devolve false se o HMAC não conferir (o peer não tem o token)
      *  ou se a chave for inválida. Os contadores zeram: chaves novas
-     *  significam uma época nova, e seq antigo não vale mais. */
+     *  significam uma época nova, e seq antigo não vale mais.
+     *  [elapsedMs]/[wallMs] são os instantes da conclusão, só para
+     *  o metadado de observabilidade (ver lastCompletedElapsedMs);
+     *  troca recusada não atualiza o metadado. */
     @Synchronized
-    fun completeKeyExchange(obj: JSONObject, token: String): Boolean {
+    fun completeKeyExchange(
+        obj: JSONObject,
+        token: String,
+        elapsedMs: Long,
+        wallMs: Long
+    ): Boolean {
         return try {
             val pub = b64decode(obj.getString("pub"))
             val expected = hmacSha256(authKey(token), pub)
@@ -147,6 +173,8 @@ class CryptoChannel {
             outSeq = 0
             lastInSeq = 0
             ready = true
+            lastCompletedElapsedMs = elapsedMs
+            lastCompletedWallMs = wallMs
             true
         } catch (_: Exception) {
             false
