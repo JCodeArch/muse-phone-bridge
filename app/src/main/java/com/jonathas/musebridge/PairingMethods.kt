@@ -1,34 +1,23 @@
 package com.jonathas.musebridge
 
-import java.security.SecureRandom
-
 /**
- * Pairing with three methods (V3) — QR code is only one of them.
+ * Link de pareamento para o QR code da aba Chave.
  *
- * All three derive the same shared secret from the pairing token:
- * 1. QR code — the app shows it, Muse scans it.
- * 2. 6-digit code — shown on screen, the user types it in chat.
- * 3. Pairing link — musebridge://pair?token=... , opened or pasted.
+ * O link contém a chave de pareamento, então a tela só o desenha
+ * (QR) depois de um toque explícito de "Mostrar QR code" e apaga o
+ * desenho ao ocultar (F-11, MainActivity.setQrVisible).
  *
- * The token itself is never the encryption key: it is used to derive
- * the shared secret (ECDH + AES-GCM) on both sides.
+ * A chave em si nunca é a chave de cifra: ela autentica a troca de
+ * chaves efêmeras (ECDH + AES-GCM) dos dois lados.
+ *
+ * Removidos em F-17: shortCode() (código de 6 dígitos sem nenhum
+ * caminho que o aceitasse como credencial) e newToken() (gerador
+ * sem chamador; quem gera a chave é o PairingStore). Código morto
+ * aqui confundia a fronteira de autenticação.
  */
 class PairingMethods(private val pairingStore: PairingStore) {
 
-    /** Short code the user can type in chat (derived from the token). */
-    fun shortCode(): String {
-        val bytes = pairingStore.token().toByteArray()
-        val code = (bytes.fold(0) { acc, b -> acc * 31 + b.toInt() } and 0x7fffffff) % 900000 + 100000
-        return code.toString()
-    }
-
-    /** Link the user can open or paste in chat. */
+    /** Link que o QR code carrega; contém a chave — tratar como segredo. */
     fun pairingLink(): String =
         "musebridge://pair?token=${pairingStore.token()}"
-
-    fun newToken(): String {
-        val bytes = ByteArray(32)
-        SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
 }

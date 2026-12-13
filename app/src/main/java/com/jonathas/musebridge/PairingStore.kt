@@ -29,9 +29,6 @@ class PairingStore(context: Context) {
         }
     }
 
-    fun isValid(candidate: String): Boolean =
-        candidate.isNotBlank() && candidate == prefs.getString("pairing_token", null)
-
     /** Validade da chave.
      *
      * A duração escolhida (0 = sem expiração) fica guardada, mas o

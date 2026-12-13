@@ -100,6 +100,11 @@ data class ConnectionDiagnostic(
     val undeliveredTotal: Int,
     val undeliveredLastReason: String?,
     val undeliveredLastWallMs: Long?,
+    /** Eventos repetidos/inválidos resumidos pelo agregador
+     *  anti-inundação (F-08), acumulado no aparelho: ataque não
+     *  some do diagnóstico só porque o registro foi resumido. */
+    val floodSuppressedTotal: Int,
+    val floodLastWallMs: Long?,
     val lastCommand: String?,
     val working: Boolean
 )
@@ -345,6 +350,15 @@ object DiagnosticSnapshot {
                 "Última não entrega: " +
                     sanitize(connection.undeliveredLastReason ?: "?") +
                     " — " + ageText(connection.undeliveredLastWallMs)
+            )
+        }
+        if (connection.floodSuppressedTotal > 0) {
+            out.appendLine(
+                "Mensagens inválidas/repetidas resumidas " +
+                    "(acumulado no aparelho): " +
+                    connection.floodSuppressedTotal +
+                    " — última: " +
+                    ageText(connection.floodLastWallMs)
             )
         }
         out.appendLine(

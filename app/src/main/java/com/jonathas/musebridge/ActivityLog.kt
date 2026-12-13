@@ -6,6 +6,30 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Nome reduzido para registros (Histórico e auditoria, F-07): só o
+ *  último segmento do caminho, truncado e sem caracteres que possam
+ *  injetar texto no registro. O nome do arquivo ajuda o dono a
+ *  reconhecer o que aconteceu; a árvore de pastas completa não
+ *  diagnostica nada e expõe a organização pessoal dele a quem ler
+ *  o Histórico, o snapshot ou uma captura de tela. Nunca devolve
+ *  caminho, nunca devolve conteúdo. */
+object LogNames {
+    private const val MAX_NAME_CHARS = 60
+
+    fun reduced(pathOrName: String): String {
+        val base = pathOrName.trim().trimEnd('/')
+            .substringAfterLast('/')
+            .replace(Regex("[\\r\\n|]"), " ")
+            .trim()
+        if (base.isEmpty()) return "(sem nome)"
+        return if (base.length > MAX_NAME_CHARS) {
+            base.take(MAX_NAME_CHARS - 1) + "…"
+        } else {
+            base
+        }
+    }
+}
+
 /** Histórico detalhado de atividades do app (conexões, comandos
  *  recebidos do Muse, uploads, pareamento e Drive), mostrado na aba
  *  Início. Guarda as 100 entradas mais recentes com data e hora.
@@ -20,20 +44,84 @@ import java.util.Locale
  *  corrida. entries()/clear() entram no mesmo lock para uma
  *  limpeza não ressuscitar entradas nem uma leitura ver a lista
  *  no meio de uma escrita; a chamada interna log() -> entries() é
- *  reentrante no mesmo monitor, sem deadlock. */
+ *  reentrante no mesmo monitor, sem deadlock.
+ *
+ *  Redação central (F-07): toda linha passa por redact() antes de
+ *  gravar — caminho completo do armazenamento vira "…/nome" e
+ *  e-mail vira marcador. É defesa em profundidade no ponto único
+ *  de escrita: mesmo um chamador que monte a frase com caminho
+ *  completo ou com o e-mail da conta (ex.: "Drive conectado
+ *  (fulano@…)") não grava a exposição. O e-mail continua visível
+ *  onde ele é a informação (aba Drive), só não fica repetido no
+ *  Histórico apagável e no snapshot gerado a partir dele. A
+ *  redação é idempotente com o sanitize() do snapshot.
+ *
+ *  O Histórico continua apagável pelo dono de propósito: ele é a
+ *  vista amigável. A trilha íntegra é o SessionAuditLog (F-07). */
 object ActivityLog {
     private const val PREFS = "muse_bridge_activity"
     private const val KEY = "entries"
     private const val MAX = 100
 
+    private val emailRegex =
+        Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}")
+    // O " ?" por segmento cobre pasta com espaço no fim do nome
+    // ("Emulador /Roms/…", caso real do aparelho): sem ele a
+    // regex parava no espaço e o resto da árvore vazava.
+    private val storagePathRegex =
+        Regex("/storage/emulated/0(?:/[^\\s(),;\"'/]+ ?)*")
+    private val otherAbsPathRegex =
+        Regex("/(?:data|sdcard|mnt)/[^\\s(),;\"']+")
+    // Resto de caminho com espaço numa pasta ("Emulador /Roms/…"):
+    // a regex do caminho absoluto para no espaço e sobraria a
+    // árvore a partir dali. Sequência com 2+ barras vira nome
+    // reduzido; data "12/12" (uma barra) não é caminho e fica.
+    private val relativePathRegex =
+        Regex("(?:[^\\s(),;\"'/]+/){2,}[^\\s(),;\"']*")
+
+    /** Redige caminho completo e e-mail de uma linha livre. */
+    fun redact(message: String): String {
+        var text = emailRegex.replace(message, "[e-mail oculto]")
+        text = storagePathRegex.replace(text) { m ->
+            val trimmed = m.value.trimEnd('/')
+            if (trimmed == "/storage/emulated/0") {
+                "armazenamento do celular"
+            } else {
+                "…/" + LogNames.reduced(trimmed)
+            }
+        }
+        text = otherAbsPathRegex.replace(text) { m ->
+            "…/" + LogNames.reduced(m.value)
+        }
+        text = relativePathRegex.replace(text) { m ->
+            "…/" + LogNames.reduced(m.value)
+        }
+        return text
+    }
+
     @Synchronized
     fun log(context: Context, message: String) {
+        write(context, message, commit = false)
+    }
+
+    /** Como log(), mas grava de forma síncrona (commit). Só para o
+     *  registro final antes de o processo morrer de propósito
+     *  (Desligar, F-10): com apply() a escrita assíncrona podia
+     *  perder a corrida com o killProcess e a última linha — a que
+     *  diz que a transferência foi interrompida — sumia. */
+    @Synchronized
+    fun logSync(context: Context, message: String) {
+        write(context, message, commit = true)
+    }
+
+    private fun write(context: Context, message: String, commit: Boolean) {
         val entries = entries(context).toMutableList()
         val time = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")).format(Date())
-        entries.add(0, "$time — $message")
+        entries.add(0, "$time — ${redact(message)}")
         while (entries.size > MAX) entries.removeAt(entries.size - 1)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, JSONArray(entries).toString()).apply()
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, JSONArray(entries).toString())
+        if (commit) editor.commit() else editor.apply()
     }
 
     @Synchronized

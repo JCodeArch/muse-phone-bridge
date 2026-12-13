@@ -8,6 +8,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.Scope
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
+import com.google.api.client.http.HttpRequestInitializer
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.api.client.json.gson.GsonFactory
 import com.google.api.services.drive.Drive
@@ -51,10 +52,42 @@ object DriveAccount {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_EMAIL, null)
 
+    /** Desconecta revogando a concessão (F-14). Antes era só
+     *  signOut(): a sessão local caía, mas a permissão concedida
+     *  ao app continuava valendo na conta Google. Agora
+     *  revokeAccess() revoga a concessão e encerra a sessão;
+     *  signOut() roda ao final de qualquer forma. A revogação é
+     *  assíncrona e precisa da conta ainda presente, por isso vem
+     *  antes do signOut — a tela pode mostrar "conectado" por
+     *  instantes até concluir. O resultado é registrado no
+     *  Histórico e na auditoria: se a revogação falhar (sem rede,
+     *  por exemplo), o registro diz isso honestamente em vez de
+     *  fingir que a concessão caiu. */
     fun signOut(context: Context) {
-        signInClient(context).signOut()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        val appContext = context.applicationContext
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(KEY_EMAIL).apply()
+        val client = signInClient(appContext)
+        client.revokeAccess().addOnCompleteListener { task ->
+            if (task.isSuccessful) {
+                SessionAuditLog.log(appContext, "drive_access_revoked")
+                ActivityLog.log(
+                    appContext,
+                    "Permissão do Google Drive revogada na conta."
+                )
+            } else {
+                SessionAuditLog.log(
+                    appContext, "drive_access_revoke_failed"
+                )
+                ActivityLog.log(
+                    appContext,
+                    "Sessão do Drive encerrada, mas a revogação da " +
+                        "permissão na conta falhou (sem rede?). " +
+                        "Confira em myaccount.google.com/permissions."
+                )
+            }
+            client.signOut()
+        }
     }
 
     /** Drive service for the signed-in account, or null when not connected. */
@@ -63,7 +96,19 @@ object DriveAccount {
         val credential = GoogleAccountCredential.usingOAuth2(
             context, listOf(DriveScopes.DRIVE_FILE)
         ).apply { selectedAccount = account.account }
-        return Drive.Builder(NetHttpTransport(), GsonFactory(), credential)
+        // Timeouts explícitos (F-10/F-14): sem eles, uma rede que
+        // morre no meio do upload segura a fila única de comandos
+        // pelo tempo que a biblioteca decidir insistir. 30 s para
+        // conectar e 120 s por bloco de 256 KB é folga ampla para
+        // rede lenta sem virar espera infinita; o aborto por
+        // expiração/rede é conferido entre blocos pelo stream
+        // guardado do DriveUpload.
+        val initializer = HttpRequestInitializer { request ->
+            credential.initialize(request)
+            request.connectTimeout = 30_000
+            request.readTimeout = 120_000
+        }
+        return Drive.Builder(NetHttpTransport(), GsonFactory(), initializer)
             .setApplicationName("Muse Bridge")
             .build()
     }

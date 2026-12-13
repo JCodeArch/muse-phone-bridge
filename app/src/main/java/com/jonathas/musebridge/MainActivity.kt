@@ -21,10 +21,17 @@ import androidx.appcompat.app.AppCompatActivity
 /**
  * Tela principal do Muse Bridge.
  *
- * - Mostra o status do relay (lido do RelayService, em primeiro plano).
- * - Chave de pareamento oculta por padrão, com olho para mostrar/ocultar.
+ * - Mostra o status da conexão (lido do RelayService, em primeiro plano).
+ * - Chave de pareamento e QR code ocultos por padrão (F-11): só aparecem
+ *   com toque explícito e voltam a ocultar ao trocar de aba, sair da tela
+ *   ou revogar. O QR contém a chave, então nunca fica exposto sozinho.
+ * - ID de monitoramento oculto por padrão (F-15), como a chave.
  * - Permissão aos arquivos com interruptor (abre as configurações do Android)
- *   e botões circulares para liberar todos os arquivos ou escolher uma pasta.
+ *   e botão circular para escolher uma pasta. Honestidade (F-05): com
+ *   "acesso a todos os arquivos" liberado, o alcance real do Muse é o
+ *   armazenamento compartilhado inteiro; as pastas escolhidas são
+ *   atalhos/organização, NÃO uma fronteira — o caminho de comandos não
+ *   consulta a lista de pastas (FolderGrantStore só alimenta esta tela).
  * - Menu hambúrguer com "O que o Muse pode fazer", revogar pareamento e sobre.
  */
 class MainActivity : AppCompatActivity() {
@@ -33,6 +40,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var folderGrantStore: FolderGrantStore
     private lateinit var anyDirectoryAccess: AnyDirectoryAccess
     private var keyVisible = false
+    private var qrVisible = false
+    private var watchIdVisible = false
+    private var qrToggleButton: Button? = null
 
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -95,10 +105,32 @@ class MainActivity : AppCompatActivity() {
         // diz se foi a internet, a chave expirada ou o servidor.
         val detail = prefs.getString("detail", null)
         val detailView = findViewById<TextView>(R.id.relayStatusDetail)
-        if (detail.isNullOrBlank()) {
+        // Avisos negados, ditos na tela (2026-12-13): sem a
+        // permissão de notificações, o aviso "o Muse conectou"
+        // é descartado pelo sistema em silêncio e o usuário
+        // conclui que o app não avisou. A linha aparece junto do
+        // detalhe, sem diálogo nem insistência; some sozinha
+        // quando a permissão é concedida. A permissão é pedida
+        // na abertura do app (onCreate) após instalação limpa.
+        val notificationsDenied =
+            android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        val shownDetail = when {
+            notificationsDenied && detail.isNullOrBlank() ->
+                "Avisos desligados: permita as notificações " +
+                    "para ser avisado quando o Muse conectar."
+            notificationsDenied ->
+                "$detail Avisos desligados: permita as " +
+                    "notificações para ser avisado quando o " +
+                    "Muse conectar."
+            else -> detail
+        }
+        if (shownDetail.isNullOrBlank()) {
             detailView.visibility = android.view.View.GONE
         } else {
-            detailView.text = detail
+            detailView.text = shownDetail
             detailView.visibility = android.view.View.VISIBLE
         }
         // Resultado do Reconectar: avisa quando o status assenta, ou
@@ -512,23 +544,133 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /** Copia marcando o conteúdo como sensível (F-11): no Android 13+
+     *  (API 33) o sistema esconde a prévia do clipboard e apps em
+     *  segundo plano não leem a área de transferência. Em versões
+     *  anteriores não existe a marca (EXTRA_IS_SENSITIVE é da API 33);
+     *  a cópia continua só por toque explícito do usuário. */
+    private fun copySensitive(label: String, value: String) {
+        val clip = android.content.ClipData.newPlainText(label, value)
+        if (android.os.Build.VERSION.SDK_INT >=
+            android.os.Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean(
+                    android.content.ClipDescription.EXTRA_IS_SENSITIVE, true
+                )
+            }
+        }
+        val clipboard = getSystemService(CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        clipboard.setPrimaryClip(clip)
+    }
+
+    /** QR code da chave (F-11): o QR contém a chave de pareamento,
+     *  então ele nasce oculto, o desenho só é gerado no toque de
+     *  mostrar e é apagado ao ocultar — fotografar a aba Chave não
+     *  leva a chave sem uma ação explícita do usuário. */
+    private fun setQrVisible(visible: Boolean) {
+        qrVisible = visible
+        val image = findViewById<android.widget.ImageView>(R.id.qrCodeImage)
+        qrToggleButton?.text =
+            if (visible) "Ocultar QR code" else "Mostrar QR code"
+        if (!visible) {
+            image.setImageBitmap(null)
+            image.visibility = android.view.View.GONE
+            return
+        }
+        try {
+            val link = PairingMethods(pairingStore).pairingLink()
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                link, com.google.zxing.BarcodeFormat.QR_CODE, 400, 400
+            )
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                400, 400, android.graphics.Bitmap.Config.RGB_565
+            )
+            for (x in 0 until 400) for (y in 0 until 400) {
+                bitmap.setPixel(
+                    x, y,
+                    if (matrix.get(x, y)) android.graphics.Color.BLACK
+                    else android.graphics.Color.WHITE
+                )
+            }
+            image.setImageBitmap(bitmap)
+            image.visibility = android.view.View.VISIBLE
+            findViewById<TextView>(R.id.statusText).text =
+                "QR code visível: ele contém a chave. Toque em " +
+                "\"Ocultar QR code\" quando terminar."
+        } catch (e: Exception) {
+            qrVisible = false
+            image.setImageBitmap(null)
+            image.visibility = android.view.View.GONE
+            qrToggleButton?.text = "Mostrar QR code"
+            findViewById<TextView>(R.id.statusText).text =
+                "Não foi possível gerar o QR code."
+        }
+    }
+
+    /** ID de monitoramento oculto por padrão (F-15): quem conhece o ID
+     *  consegue sondar se o celular está online, então ele só aparece
+     *  (e só pode ser copiado) depois de um toque explícito. */
+    private fun setWatchIdVisible(visible: Boolean) {
+        watchIdVisible = visible
+        findViewById<TextView>(R.id.watchIdText).text =
+            if (visible) WatchId.get(this) else "•••••••• (oculto)"
+        findViewById<Button>(R.id.copyWatchIdButton).text =
+            if (visible) "Copiar" else "Mostrar"
+    }
+
+    /** Volta a ocultar chave, QR e ID de monitoramento. Chamado ao
+     *  trocar de aba, sair da tela e revogar — segredo visível não
+     *  fica esperando na tela. */
+    private fun hideSecrets() {
+        if (keyVisible) {
+            keyVisible = false
+            showKey(masked = true)
+        }
+        if (qrVisible) setQrVisible(false)
+        if (watchIdVisible) setWatchIdVisible(false)
+    }
+
     private fun showWhatMuseCanDo() {
+        // F-05 (honestidade): o texto diz o alcance REAL do código.
+        // Com "acesso a todos os arquivos" liberado, quem tem a chave
+        // de pareamento alcança o armazenamento compartilhado inteiro
+        // (fotos, documentos, downloads...), não só as pastas
+        // escolhidas na aba Arquivos — elas são atalhos/organização,
+        // não uma fronteira, e o celular NÃO pede confirmação a cada
+        // comando. O consentimento é a conversa no chat: o Muse deve
+        // pedir permissão antes de acessar uma pasta e esperar sua
+        // aprovação antes de mover/apagar. Por isso a chave é secreta,
+        // pode ter validade e pode ser revogada a qualquer momento.
         AlertDialog.Builder(this)
             .setTitle("O que o Muse pode fazer")
             .setMessage(
-                "O Muse só age nos diretórios que você liberou, e só depois " +
-                "de você aprovar o diretório no chat.\n\n" +
-                "• Listar arquivos — ver nomes, tamanhos e datas de uma pasta\n" +
-                "• Contar arquivos — quantos arquivos há em um diretório\n" +
-                "• Verificar se um arquivo existe — por nome e caminho\n" +
-                "• Receber um arquivo — o app envia o arquivo ao Muse\n" +
-                "• Enviar um arquivo ao Drive — o Muse indica o arquivo de " +
-                "origem e a pasta de destino, e o app faz o upload direto " +
-                "para o Drive (precisa conectar o Google Drive no menu)\n\n" +
+                "Alcance real: com o \"acesso a todos os arquivos\" " +
+                "liberado na aba Arquivos, o Muse alcança o armazenamento " +
+                "compartilhado inteiro do celular (fotos, documentos, " +
+                "downloads e outras pastas), quando você pede no chat. " +
+                "As pastas escolhidas na aba Arquivos são só atalhos e " +
+                "organização — elas NÃO limitam o que o Muse alcança.\n\n" +
+                "O celular não pede confirmação a cada comando: a " +
+                "proteção é a chave de pareamento (secreta, com validade " +
+                "opcional e revogável) e o combinado no chat — o Muse " +
+                "pede permissão antes de acessar uma pasta e espera sua " +
+                "aprovação antes de mover ou apagar qualquer coisa.\n\n" +
+                "Nos arquivos, o Muse pode:\n" +
+                "• Listar, contar e procurar arquivos numa pasta\n" +
+                "• Verificar se um arquivo existe\n" +
+                "• Receber um arquivo pequeno aqui pelo app\n" +
+                "• Enviar um arquivo direto ao seu Google Drive (precisa " +
+                "conectar o Drive na aba Drive)\n" +
+                "• Criar pastas e mover/renomear arquivos e pastas " +
+                "(nunca por cima de algo que já existe)\n" +
+                "• Apagar um arquivo ou uma pasta vazia por vez (nunca " +
+                "uma pasta com conteúdo de uma vez)\n\n" +
                 "Ajuda na tela (aba Ajuda): o Muse pode ler a tela e tocar " +
                 "nela, mas só durante uma sessão que você inicia no celular, " +
                 "tocando em \"Iniciar ajuda do Muse\". A sessão dura 15 " +
-                "minutos e você pode parar a qualquer momento. O Muse nunca " +
+                "minutos e você pode parar a qualquer momento. Nessa ajuda, " +
+                "o Muse vê o que estiver na tela da sessão; ele nunca " +
                 "mexe em banco, senha ou pagamento, nunca envia mensagem em " +
                 "seu nome, e antes de tocar em qualquer lugar mostra um " +
                 "indicador (um círculo com um ponto) onde vai clicar.\n\n" +
@@ -536,8 +678,13 @@ class MainActivity : AppCompatActivity() {
                 "escolhe por quanto tempo o Muse pode acessar (1 hora, 1 dia, " +
                 "7 dias, 30 dias ou sem expiração), e vê a contagem regressiva. " +
                 "Quando expira, o acesso é cortado.\n\n" +
-                "O app não lê contatos, mensagens, localização ou câmera, " +
-                "e você pode revogar o pareamento a qualquer momento no menu."
+                "O que o Muse nunca faz por este app: sair do " +
+                "armazenamento compartilhado (dados privados de outros " +
+                "apps e pastas do sistema ficam fora), executar código, " +
+                "instalar aplicativos, nem controlar a tela sem uma sessão " +
+                "de ajuda iniciada por você. Você pode revogar o " +
+                "pareamento a qualquer momento no menu — a chave antiga " +
+                "para de valer na hora."
             )
             .setPositiveButton("Fechar", null)
             .show()
@@ -596,6 +743,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSection(index: Int) {
+        hideSecrets()
         val sections = listOf(
             R.id.sectionStatus, R.id.sectionKey, R.id.sectionFiles, R.id.sectionDrive,
             R.id.sectionHelp
@@ -651,7 +799,7 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Muse Bridge")
                     .setMessage(
                         "Extensão do Muse no seu celular: o Muse pede, o app " +
-                        "executa — e só dentro do que você liberou.\n\n" +
+                        "executa — com o alcance descrito em \"O que o Muse pode fazer\".\n\n" +
                         appVersionText()
                     )
                     .setPositiveButton("Fechar", null)
@@ -828,13 +976,23 @@ class MainActivity : AppCompatActivity() {
         ActivityLog.log(this, "Pareamento revogado. Nova chave gerada.")
         keyVisible = false
         showKey(masked = true)
+        setQrVisible(false)
+        setWatchIdVisible(false)
         findViewById<android.widget.Spinner>(R.id.keyExpirySpinner)
             .setSelection(0, false)
         refreshKeyExpiry()
         findViewById<TextView>(R.id.statusText).text =
             "Pareamento revogado. Um novo código foi gerado."
-        stopService(Intent(this, RelayService::class.java))
-        startForegroundService(Intent(this, RelayService::class.java))
+        // ACTION_RECONNECT força socket novo com o token novo na
+        // mesma instância (o stop+start antigo podia cair na
+        // instância ainda viva e o connect() idempotente manter
+        // o socket do pareamento revogado — defeito de
+        // 2026-12-13). A fila do pareamento antigo é limpa com
+        // registro no caminho (checkOutboundQueueToken).
+        startForegroundService(
+            Intent(this, RelayService::class.java)
+                .setAction(RelayService.ACTION_RECONNECT)
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -900,8 +1058,16 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }
         findViewById<Button>(R.id.reconnectButton).setOnClickListener {
-            stopService(Intent(this, RelayService::class.java))
-            startForegroundService(Intent(this, RelayService::class.java))
+            // ACTION_RECONNECT, não stop+start: o stop é
+            // assíncrono e o start podia ser entregue à instância
+            // ainda viva, onde o connect() idempotente retornava
+            // sem fazer nada com o socket half-open constando
+            // conectado — o botão parecia morto pós-modo-avião
+            // (2026-12-13). A ação força socket novo na hora.
+            startForegroundService(
+                Intent(this, RelayService::class.java)
+                    .setAction(RelayService.ACTION_RECONNECT)
+            )
             // Resposta imediata ao toque (o texto "Reconectando..."
             // na tela some em até 2 s, reescrito pelo poller): o
             // resultado final chega num Toast quando o status assenta.
@@ -970,14 +1136,63 @@ class MainActivity : AppCompatActivity() {
             ).show()
             refreshAssistSection()
         }
-        // ID de monitoramento (não é segredo): aparece na aba Início
-        // com botão de copiar, para o monitoramento de reconexão.
-        findViewById<TextView>(R.id.watchIdText).text = WatchId.get(this)
+        // ID de monitoramento (F-15): não dá acesso a arquivos, mas
+        // quem o conhece sonda se o celular está online — por isso
+        // nasce oculto, como a chave. Primeiro toque mostra, segundo
+        // copia (clipboard marcado sensível). "Trocar" gera um ID
+        // novo: o antigo para de receber presença e o monitoramento
+        // precisa ser atualizado com o novo.
+        setWatchIdVisible(false)
         findViewById<Button>(R.id.copyWatchIdButton).setOnClickListener {
-            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Muse Bridge watch id", WatchId.get(this)))
-            android.widget.Toast.makeText(this, "ID de monitoramento copiado.", android.widget.Toast.LENGTH_SHORT).show()
+            if (!watchIdVisible) {
+                setWatchIdVisible(true)
+            } else {
+                copySensitive("Muse Bridge monitoramento", WatchId.get(this))
+                android.widget.Toast.makeText(
+                    this, "ID de monitoramento copiado.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
         }
+        val watchRow = findViewById<TextView>(R.id.watchIdText).parent
+            as android.widget.LinearLayout
+        val rotateWatchButton = Button(this).apply {
+            text = "Trocar"
+            textSize = 12f
+            setTextColor(android.graphics.Color.parseColor("#7E57C2"))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(
+                android.graphics.Color.parseColor("#EFEAF7")
+            )
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Trocar o ID de monitoramento?")
+                    .setMessage(
+                        "Um ID novo é gerado e o antigo para de mostrar " +
+                        "se o celular está online. O aviso de reconexão " +
+                        "só volta a funcionar depois de atualizar o " +
+                        "monitoramento com o ID novo (mostre e copie " +
+                        "aqui) e tocar em Reconectar. A chave de " +
+                        "pareamento não muda."
+                    )
+                    .setPositiveButton("Trocar") { _, _ ->
+                        WatchId.rotate(this@MainActivity)
+                        setWatchIdVisible(false)
+                        ActivityLog.log(
+                            this@MainActivity,
+                            "ID de monitoramento trocado."
+                        )
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "ID trocado. Mostre e copie o novo para " +
+                                "atualizar o monitoramento.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+        }
+        watchRow.addView(rotateWatchButton)
         findViewById<ImageButton>(R.id.eyeButton).setOnClickListener {
             keyVisible = !keyVisible
             showKey(masked = !keyVisible)
@@ -986,9 +1201,10 @@ class MainActivity : AppCompatActivity() {
                 else "Chave oculta."
         }
         findViewById<Button>(R.id.copyKeyButton).setOnClickListener {
-            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Muse Bridge key", pairingStore.token()))
-            findViewById<TextView>(R.id.statusText).text = "Chave copiada. Cole no chat com o Muse."
+            copySensitive("Muse Bridge chave", pairingStore.token())
+            findViewById<TextView>(R.id.statusText).text =
+                "Chave copiada (área de transferência marcada como " +
+                "sensível). Cole no chat com o Muse."
         }
         // Botão de revogar na aba Chave: pede confirmação, porque a
         // chave atual morre na hora e o Muse perde o acesso até a
@@ -1007,18 +1223,54 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Cancelar", null)
                 .show()
         }
-        // QR code with the pairing link, so Muse can pair by scanning.
-        try {
-            val link = PairingMethods(pairingStore).pairingLink()
-            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(link, com.google.zxing.BarcodeFormat.QR_CODE, 400, 400)
-            val bitmap = android.graphics.Bitmap.createBitmap(400, 400, android.graphics.Bitmap.Config.RGB_565)
-            for (x in 0 until 400) for (y in 0 until 400) {
-                bitmap.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
-            }
-            findViewById<android.widget.ImageView>(R.id.qrCodeImage).setImageBitmap(bitmap)
-        } catch (e: Exception) {
-            findViewById<TextView>(R.id.statusText).text = "Não foi possível gerar o QR code."
+        // QR code da chave (F-11): oculto por padrão. O botão de
+        // mostrar/ocultar entra logo acima da imagem; o desenho só é
+        // gerado no toque de mostrar e some ao ocultar, trocar de
+        // aba, sair da tela ou revogar (ver setQrVisible/hideSecrets).
+        val qrImage = findViewById<android.widget.ImageView>(R.id.qrCodeImage)
+        qrImage.visibility = android.view.View.GONE
+        val qrParent = qrImage.parent as android.widget.LinearLayout
+        val qrButton = Button(this).apply {
+            text = "Mostrar QR code"
+            setTextColor(android.graphics.Color.WHITE)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(
+                android.graphics.Color.parseColor("#7E57C2")
+            )
+            setOnClickListener { setQrVisible(!qrVisible) }
         }
+        qrToggleButton = qrButton
+        qrParent.addView(
+            qrButton, qrParent.indexOfChild(qrImage),
+            android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (8 * resources.displayMetrics.density).toInt() }
+        )
+
+        // Aba Arquivos honesta (F-05): explicação do alcance real logo
+        // abaixo da lista de pastas escolhidas, sem prometer uma
+        // fronteira que o código não impõe.
+        val folderList = findViewById<TextView>(R.id.folderListText)
+        val filesParent = folderList.parent as android.widget.LinearLayout
+        val reachText = TextView(this).apply {
+            text = "Com o acesso a todos os arquivos liberado, o Muse " +
+                "alcança o armazenamento compartilhado inteiro quando " +
+                "você pede no chat — as pastas escolhidas acima são " +
+                "atalhos e organização, não um limite. Sem essa " +
+                "liberação, o alcance cai para o que o Android deixar " +
+                "o app ler. O Muse pede permissão no chat antes de " +
+                "acessar uma pasta e espera sua aprovação antes de " +
+                "mover ou apagar."
+            textSize = 12f
+            setTextColor(android.graphics.Color.parseColor("#6E6480"))
+        }
+        filesParent.addView(
+            reachText, filesParent.indexOfChild(folderList) + 1,
+            android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (8 * resources.displayMetrics.density).toInt() }
+        )
         findViewById<Switch>(R.id.allFilesSwitch)
             .setOnCheckedChangeListener(allFilesSwitchListener)
         findViewById<ImageButton>(R.id.pickFolderButton).setOnClickListener {
@@ -1037,6 +1289,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        hideSecrets()
         statusHandler.removeCallbacks(statusPoller)
         stopWorkingAnimation()
     }
@@ -1052,7 +1305,9 @@ class MainActivity : AppCompatActivity() {
             else "Acesso a todos os arquivos: não liberado"
         val granted = folderGrantStore.all()
         findViewById<TextView>(R.id.folderListText).text =
-            if (granted.isEmpty()) "Nenhuma pasta liberada ainda."
-            else granted.joinToString("\n")
+            if (granted.isEmpty())
+                "Nenhuma pasta escolhida ainda (opcional)."
+            else "Pastas escolhidas (atalhos):\n" +
+                granted.joinToString("\n")
     }
 }

@@ -5,9 +5,15 @@ import android.content.Intent
 import android.net.Uri
 
 /**
- * Folder grants from the Android folder picker (SAF).
- * Only URIs stored here are readable. Removing a grant releases the
- * persistable permission Android gave the app for that folder.
+ * Pastas escolhidas no seletor do Android (SAF), exibidas na aba
+ * Arquivos como atalhos/organização.
+ *
+ * NÃO é fronteira de acesso (F-05): os comandos do Muse chegam pelo
+ * canal autenticado e alcançam o armazenamento compartilhado inteiro
+ * quando o acesso a todos os arquivos está liberado — decisão do
+ * dono, dita honestamente na UI. Este registro só alimenta a tela;
+ * remover uma pasta libera a permissão persistente que o Android deu
+ * ao app para ela.
  */
 class FolderGrantStore(private val context: Context) {
 

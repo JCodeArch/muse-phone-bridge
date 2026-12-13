@@ -49,6 +49,15 @@ class RelayService : Service() {
         /** Ação da notificação "Desligar": fecha o Bridge e limpa o
          *  app da memória (o PendingIntent volta para este serviço). */
         const val ACTION_STOP = "com.jonathas.musebridge.STOP"
+        /** Reconectar manual/revogação: força um socket novo na
+         *  MESMA instância. Antes era stopService +
+         *  startForegroundService, mas o Android pode entregar o
+         *  start à instância ainda viva (o stop é assíncrono) e o
+         *  connect() idempotente retornava sem fazer nada se o
+         *  socket half-open ainda constasse conectado — o botão
+         *  Reconectar parecia morto justamente quando era preciso
+         *  (observado no aparelho em 2026-12-13, pós-modo avião). */
+        const val ACTION_RECONNECT = "com.jonathas.musebridge.RECONNECT"
         /** Verificação de expiração da chave: de quanto em quanto
          *  tempo o expiryChecker confere a validade. Um minuto é o
          *  compromisso antigo e continua: expiração é evento raro
@@ -75,13 +84,59 @@ class RelayService : Service() {
          *  registrado como descarga da fila. */
         const val OUTBOUND_FLUSH_LOG_MIN_WAIT_MS = 2_000L
 
+        // Envio de arquivo ao Muse (F-09): blocos de 320 KB com
+        // janela de 5 em voo, lidos sob demanda — nunca o arquivo
+        // inteiro em memória. Os prazos destravam a fila única de
+        // comandos com erro registrado em vez de travar para
+        // sempre esperando um ack que nunca vem:
+        // - sem nenhum ack novo por SEND_ACK_TIMEOUT_MS, aborta
+        //   (o cliente confirma cada bloco ao receber; 30 s sem
+        //   progresso é canal morto, não rede lenta);
+        // - prazo total proporcional ao tamanho: base + 1 s por
+        //   bloco (piso de ~320 KB/s de vazão média), para um
+        //   gotejamento de acks não segurar a fila sem limite.
+        const val SEND_CHUNK_BYTES = 320 * 1024
+        const val SEND_WINDOW = 5
+        const val SEND_ACK_TIMEOUT_MS = 30_000L
+        const val SEND_TOTAL_BASE_MS = 90_000L
+        const val SEND_TOTAL_PER_CHUNK_MS = 1_000L
+        // Reenvio de bloco não confirmado e ritmo de conferência
+        // do guarda de transferência (expiração/revogação).
+        const val SEND_RESEND_MS = 2_000L
+        const val SEND_POLL_MS = 500L
+        // Conferência de rede/validade durante o upload ao Drive:
+        // o stream guardado pergunta a cada bloco de 256 KB, mas a
+        // resposta é reaproveitada por este intervalo.
+        const val UPLOAD_GUARD_CHECK_MS = 2_000L
+
+        // Guarda de transferência (F-10): geração estática que
+        // expiração, revogação, Desligar e destruição do serviço
+        // incrementam para interromper send/upload em execução.
+        // Estática porque a revogação troca a instância do serviço
+        // (stop+start) enquanto a thread de comandos da instância
+        // antiga ainda pode estar no meio da transferência — ela
+        // enxerga a geração nova e para. O rótulo da transferência
+        // ativa (nome reduzido) permite ao Desligar registrar o
+        // que foi interrompido antes de matar o processo.
+        private val transferCancelGeneration = AtomicInteger(0)
+        @Volatile
+        private var transferCancelReason: String? = null
+        @Volatile
+        private var activeTransferLabel: String? = null
+
+        fun cancelActiveTransfers(reason: String) {
+            transferCancelReason = reason
+            transferCancelGeneration.incrementAndGet()
+        }
+
         // Fila de saída (P0-4) e seu estado de descarga: ESTÁTICOS,
         // sobrevivem à troca de instância do serviço. O botão
-        // Reconectar faz stopService + startForegroundService — se
-        // a fila morasse na instância, o onDestroy a limparia e o
-        // resultado guardado nunca chegaria, justamente no fluxo
-        // que o R1/R12 exercitam. A revogação faz o mesmo
-        // stop+start, mas troca o token: a fila guarda o HASH do
+        // Reconectar força socket novo (ACTION_RECONNECT) e o
+        // serviço pode trocar de instância por outros caminhos —
+        // se a fila morasse na instância, o onDestroy a limparia
+        // e o resultado guardado nunca chegaria, justamente no
+        // fluxo que o R1/R12 exercitam. A revogação usa a mesma
+        // ação, mas troca o token: a fila guarda o HASH do
         // token sob o qual foi enchida (queueTokenHash, nunca o
         // token) e a instância nova limpa com registro se o hash
         // não conferir (checkOutboundQueueToken). Desligar
@@ -221,6 +276,17 @@ class RelayService : Service() {
                 undeliveredLastWallMs = diagPrefs.getLong(
                     "undelivered_last_wall_ms", 0L
                 ).takeIf { it > 0 },
+                // Soma dos contadores por categoria do agregador
+                // anti-inundação (F-08): flood_<categoria>_total.
+                floodSuppressedTotal = diagPrefs.all.entries
+                    .filter {
+                        it.key.startsWith("flood_") &&
+                            it.key.endsWith("_total")
+                    }
+                    .sumOf { (it.value as? Int) ?: 0 },
+                floodLastWallMs = diagPrefs.getLong(
+                    "flood_last_wall_ms", 0L
+                ).takeIf { it > 0 },
                 lastCommand = relayPrefs.getString("last_command", null),
                 working = relayPrefs.getBoolean("working", false)
             )
@@ -334,6 +400,23 @@ class RelayService : Service() {
     // flood sem atrapalhar o uso normal: um upload em lote manda ~1
     // comando por arquivo, cada um levando segundos.
     private val commandTimes = ArrayDeque<Long>()
+    // Agregação de blobs inválidos/repetidos (F-08): primeiro da
+    // janela registra, o resto conta e vira resumo. Ver
+    // InvalidBlobAggregator e reportRepeatedEvent.
+    private val repeatedEvents = InvalidBlobAggregator()
+    private val floodSummaryScheduled = AtomicBoolean(false)
+    private val floodSummaryRunnable = object : Runnable {
+        override fun run() {
+            try {
+                flushRepeatedEventSummaries()
+            } catch (_: Exception) { /* resumo é acessório */ }
+        }
+    }
+    // PairingStore em cache: a guarda de transferência confere a
+    // validade a cada bloco e construir o cofre cifrado toda vez
+    // seria desperdício; a leitura do prazo continua vindo das
+    // prefs a cada conferência.
+    private val pairingStore by lazy { PairingStore(this) }
 
     private fun rateLimited(): Boolean {
         val now = System.currentTimeMillis()
@@ -353,8 +436,231 @@ class RelayService : Service() {
         SessionAuditLog.log(this, event, detail)
     }
 
+    /** Comando de arquivo na auditoria íntegra (F-07): comando,
+     *  resultado, tamanho/contagem e nome REDUZIDO no máximo —
+     *  nunca caminho completo, nunca conteúdo. Antes, comando
+     *  bem-sucedido (inclusive apagar/mover/enviar/subir ao Drive)
+     *  só existia no Histórico apagável. */
+    private fun auditFileCommand(
+        cmd: String,
+        result: String,
+        sizeBytes: Long? = null,
+        count: Int? = null,
+        name: String? = null
+    ) {
+        val parts = mutableListOf("cmd=${safeCmd(cmd)}", "result=$result")
+        if (sizeBytes != null) parts.add("size=$sizeBytes")
+        if (count != null) parts.add("count=$count")
+        if (name != null) parts.add("name=${LogNames.reduced(name)}")
+        audit("file_cmd", parts.joinToString(" "))
+    }
+
+    /** Guarda de transferência (F-10): devolve o código do corte
+     *  ou null para continuar. Conferida por bloco no send e por
+     *  intervalo no upload ao Drive. Cobre: cancelamento explícito
+     *  (expiração detectada pelo checker, revogação, Desligar,
+     *  destruição do serviço), chave vencida no relógio (mesmo
+     *  antes de o checker de 1 min acordar) e troca de pareamento
+     *  detectada pela instância nova (hash do token mudou). */
+    private fun transferAbortReason(startGeneration: Int): String? {
+        if (transferCancelGeneration.get() != startGeneration) {
+            return transferCancelReason ?: "cancelled"
+        }
+        if (pairingStore.isExpired()) return "key_expired"
+        val mine = instanceQueueTokenHash
+        if (mine != null && queueTokenHash != mine) {
+            return "pairing_revoked"
+        }
+        return null
+    }
+
+    /** Texto amigável do resumo de eventos repetidos (F-08). */
+    private fun repeatedEventLabel(category: String): String =
+        when (category) {
+            "blob_oversize" -> "mensagens grandes demais"
+            "blob_bad_base64" -> "mensagens ilegíveis"
+            "decrypt_failed" ->
+                "mensagens que não passaram na verificação"
+            "key_exchange_rejected" ->
+                "tentativas de conexão sem a chave certa"
+            "e2e_established" -> "reconexões do canal seguro"
+            "e2e_rehandshake" -> "renovações do canal seguro"
+            else -> "eventos repetidos"
+        }
+
+    /** Registra um evento que pode vir em inundação (F-08): o
+     *  primeiro da janela vai para auditoria + Histórico na hora;
+     *  os seguintes só contam e viram um resumo ao fim da janela
+     *  (flushRepeatedEventSummaries), com o total acumulado
+     *  persistido em bridge_diagnostics. Nada fica escondido —
+     *  só deixa de custar uma reescrita de prefs por blob e de
+     *  expulsar a evidência antiga dos logs. */
+    private fun reportRepeatedEvent(
+        category: String,
+        auditDetail: String,
+        historyText: String
+    ) {
+        val decision = repeatedEvents.offer(
+            category, SystemClock.elapsedRealtime()
+        )
+        if (decision == InvalidBlobAggregator.Decision.LOG_FIRST) {
+            audit(category, auditDetail)
+            ActivityLog.log(this, historyText)
+        }
+        // Resumo agendado UMA vez por janela: reagendar a cada
+        // blob adiaria o resumo para sempre durante a inundação
+        // justamente quando o contador importa.
+        if (floodSummaryScheduled.compareAndSet(false, true)) {
+            handler.postDelayed(
+                floodSummaryRunnable, InvalidBlobAggregator.WINDOW_MS
+            )
+        }
+    }
+
+    private fun flushRepeatedEventSummaries() {
+        floodSummaryScheduled.set(false)
+        val summaries = repeatedEvents.pollSummaries(
+            SystemClock.elapsedRealtime()
+        )
+        for (summary in summaries) {
+            audit(
+                "${summary.category}_summary",
+                "suppressed=${summary.suppressed} " +
+                    "window_s=${InvalidBlobAggregator.WINDOW_MS / 1000}"
+            )
+            ActivityLog.log(
+                this,
+                "Repetições ignoradas: ${summary.suppressed} " +
+                    "${repeatedEventLabel(summary.category)} " +
+                    "no último minuto."
+            )
+            // Total acumulado persistido (sobrevive ao processo):
+            // o contador da inundação não some com o resumo.
+            synchronized(undeliveredLock) {
+                val prefs = getSharedPreferences(
+                    "bridge_diagnostics", MODE_PRIVATE
+                )
+                val key = "flood_${summary.category}_total"
+                prefs.edit()
+                    .putInt(
+                        key,
+                        prefs.getInt(key, 0) + summary.suppressed + 1
+                    )
+                    .putLong(
+                        "flood_last_wall_ms",
+                        System.currentTimeMillis()
+                    )
+                    .apply()
+            }
+        }
+        if (repeatedEvents.hasOpenWindow() &&
+            floodSummaryScheduled.compareAndSet(false, true)
+        ) {
+            handler.postDelayed(
+                floodSummaryRunnable, InvalidBlobAggregator.WINDOW_MS
+            )
+        }
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var reconnectAttempt = 0
+
+    // Reação à volta/troca da rede padrão (2026-12-13): sem isto,
+    // sair do modo avião só reconectava quando o watchdog de
+    // half-open declarava o socket morto (até ~75–100 s de
+    // silêncio) MAIS o backoff do scheduleReconnect (até 30 s) —
+    // e a tela dizia "Conectado" durante boa parte disso, porque
+    // serverConnected só caía na declaração. Com o callback:
+    // rede padrão perdida derruba os fatos na hora (status
+    // honesto) e rede nova força socket novo imediatamente,
+    // sem esperar watchdog nem backoff. O watchdog (P0-2)
+    // continua como rede de segurança para mortes sem evento de
+    // rede (NAT expirado, servidor sumindo). ACCESS_NETWORK_STATE
+    // já estava declarada; nenhum dado de rede é lido além da
+    // identidade do objeto Network para detectar a troca.
+    @Volatile
+    private var defaultNetwork: android.net.Network? = null
+    @Volatile
+    private var networkCallbackRegistered = false
+    private val networkCallback =
+        object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                val previous = defaultNetwork
+                defaultNetwork = network
+                // O primeiro onAvailable é o registro inicial
+                // (previous == null): o connect() normal já cuida.
+                // Rede DIFERENTE da anterior = o caminho mudou
+                // (modo avião desligado, Wi-Fi↔dados): o socket
+                // velho está preso à rede morta mesmo que ainda
+                // conste conectado — força um novo já. O Worker
+                // (F-16, newest-wins) despeja o socket antigo.
+                if (previous != null && previous != network) {
+                    handler.post {
+                        ActivityLog.log(
+                            this@RelayService,
+                            "Rede voltou/mudou; reconectando."
+                        )
+                        reconnectAttempt = 0
+                        connect(force = true)
+                    }
+                }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                if (defaultNetwork != network) return
+                defaultNetwork = null
+                handler.post {
+                    // Sem rede padrão o socket está morto na
+                    // prática: derruba os fatos já (a tela para de
+                    // dizer "Conectado") e agenda o reconnect; o
+                    // onAvailable da rede que voltar força a
+                    // tentativa imediata, sem esperar o backoff.
+                    if (serverConnected || connecting) {
+                        val previousClient = relayClient
+                        relayClient = null
+                        try {
+                            previousClient?.disconnect()
+                        } catch (_: Exception) { /* já morto */ }
+                        serverConnected = false
+                        museOnline = false
+                        wasServerConnected = false
+                        connecting = false
+                        cancelKeyExchangeRetry(resetCount = false)
+                        ActivityLog.log(
+                            this@RelayService,
+                            "Rede perdida. Tentando reconectar..."
+                        )
+                        updateConnectionStatus()
+                        scheduleReconnect()
+                    }
+                }
+            }
+        }
+
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(
+                android.content.Context.CONNECTIVITY_SERVICE
+            ) as android.net.ConnectivityManager
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+            // Sem callback, o watchdog + backoff continuam
+            // recuperando (mais devagar) — nunca é fatal.
+            networkCallbackRegistered = false
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        networkCallbackRegistered = false
+        try {
+            val cm = getSystemService(
+                android.content.Context.CONNECTIVITY_SERVICE
+            ) as android.net.ConnectivityManager
+            cm.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) { /* já desregistrado */ }
+    }
     // Chunk acknowledgements for file transfers (send command).
     private val ackLock = Object()
     @Volatile private var lastAckIndex = -1
@@ -384,6 +690,10 @@ class RelayService : Service() {
     private val expiryChecker = object : Runnable {
         override fun run() {
             if (PairingStore(this@RelayService).isExpired()) {
+                // Transferência em execução para aqui (F-10): a
+                // guarda por bloco enxerga a geração nova e aborta
+                // com registro, em vez de concluir sob chave vencida.
+                cancelActiveTransfers("key_expired")
                 // Chave expirada mata também o reenvio da troca de
                 // chaves (P1-3): sem isso ele continuaria reenviando
                 // troca com uma chave que não vale mais.
@@ -477,6 +787,19 @@ class RelayService : Service() {
                 NotificationManager.IMPORTANCE_DEFAULT
             )
         )
+        // Canal separado, com importância alta, para os avisos que
+        // o usuário pediu para perceber (Muse conectou, upload
+        // terminou/falhou): no canal da notificação persistente
+        // eles competiam com o aviso fixo e podiam passar
+        // despercebidos (observado em 2026-12-13). A persistente
+        // continua no canal padrão, sem apitar a cada status.
+        manager.createNotificationChannel(
+            NotificationChannel(
+                "bridge_alerts", "Avisos do Muse",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+        )
+        registerNetworkCallback()
         startForeground(
             2,
             withStopAction(
@@ -505,6 +828,29 @@ class RelayService : Service() {
         checkOutboundQueueToken()
         instanceQueueTokenHash = queueTokenHash
         if (outboundQueue.size > 0) scheduleOutboundSweep()
+        // Verificação das cadeias de auditoria na abertura (F-07):
+        // verifyChain já tinha o snapshot (P1-2) como chamador;
+        // aqui a quebra aparece sem ninguém precisar gerar
+        // diagnóstico. Registrar a quebra na própria auditoria
+        // estende a cadeia a partir do estado encontrado (o meio
+        // adulterado continua quebrando a verificação; um rabo
+        // truncado passa a ser coberto pela âncora nova, mas o
+        // evento audit_chain_broken fica como evidência).
+        try {
+            val sessionOk = SessionAuditLog.verifyChain(this)
+            val assistOk = AssistAuditLog.verifyChain(this)
+            if (!sessionOk || !assistOk) {
+                audit(
+                    "audit_chain_broken",
+                    "session=$sessionOk assist=$assistOk"
+                )
+                ActivityLog.log(
+                    this,
+                    "Atenção: o registro de segurança não passou " +
+                        "na verificação de integridade."
+                )
+            }
+        } catch (_: Exception) { /* verificação é acessória */ }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -527,6 +873,22 @@ class RelayService : Service() {
             AssistSession.end("user_stop")
             return START_STICKY
         }
+        // Reconectar manual (e revogação, que troca o token):
+        // força socket novo mesmo se o atual constar conectado —
+        // ele pode ser half-open pós-modo-avião e o connect()
+        // idempotente retornaria sem fazer nada (defeito de
+        // 2026-12-13). Transferência em curso é interrompida com
+        // registro, como no stop+start antigo (F-10); a fila de
+        // saída atravessa (P0-4), e se o token mudou
+        // (revogação) checkOutboundQueueToken limpa com registro
+        // dentro do connect(force = true).
+        if (intent?.action == ACTION_RECONNECT) {
+            cancelActiveTransfers("manual_reconnect")
+            reconnectAttempt = 0
+            ActivityLog.log(this, "Reconectar manual: nova conexão.")
+            connect(force = true)
+            return START_STICKY
+        }
         connect()
         return START_STICKY
     }
@@ -534,6 +896,16 @@ class RelayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        // Revogação e Reconectar passam por aqui (stop+start): a
+        // transferência em execução na thread de comandos é
+        // interrompida pela guarda (F-10) e pelo shutdownNow
+        // abaixo; ela registra o aborto. Reconectar no meio de um
+        // envio também interrompe — o canal estava caído de
+        // qualquer forma, e o erro registrado diz o motivo.
+        cancelActiveTransfers("service_restarted")
+        unregisterNetworkCallback()
+        handler.removeCallbacks(floodSummaryRunnable)
+        floodSummaryScheduled.set(false)
         AssistSession.removeListener(assistListener)
         cancelKeyExchangeRetry(resetCount = true)
         reconnectRunnable?.let { handler.removeCallbacks(it) }
@@ -651,7 +1023,20 @@ class RelayService : Service() {
      *  cancelado aqui. Ao reabrir o app, o serviço é iniciado de
      *  novo e tudo volta a funcionar normalmente. */
     private fun shutdown() {
+        // Desligar interrompe transferência em execução (F-10). O
+        // processo morre logo abaixo, então o registro do que foi
+        // interrompido é síncrono (logSync): com apply() ele
+        // perderia a corrida com o killProcess.
+        cancelActiveTransfers("user_shutdown")
         try {
+            val active = activeTransferLabel
+            if (active != null) {
+                ActivityLog.logSync(
+                    this,
+                    "Transferência interrompida pelo desligamento " +
+                        "($active)."
+                )
+            }
             ActivityLog.log(this, "Bridge desligado pelo usuário.")
         } catch (_: Exception) { /* o log é acessório */ }
         // Encerra uma sessão de assistência ativa, se houver (o
@@ -753,10 +1138,33 @@ class RelayService : Service() {
         }
     }
 
-    private fun museNotification(): Notification.Builder {
-        val builder = Notification.Builder(this, "bridge_connection")
+    /** PendingIntent que abre o app ao tocar em qualquer
+     *  notificação. Faltava em TODAS (defeito de 2026-12-13:
+     *  tocar na notificação fixa não fazia nada) porque a base
+     *  museNotification() nunca chamava setContentIntent.
+     *  NEW_TASK + CLEAR_TOP traz a MainActivity existente para a
+     *  frente sem empilhar outra; IMMUTABLE porque o intent não
+     *  precisa ser preenchido por ninguém (exigido no Android
+     *  12+ de qualquer forma). requestCode 10, distinto das
+     *  ações PARAR (0) e Desligar (1). */
+    private fun openAppPendingIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            this, 10, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun museNotification(
+        channelId: String = "bridge_connection"
+    ): Notification.Builder {
+        val builder = Notification.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_muse_notification)
             .setColor(android.graphics.Color.parseColor("#7E57C2"))
+            .setContentIntent(openAppPendingIntent())
         if (museLargeIcon != null) builder.setLargeIcon(museLargeIcon)
         return builder
     }
@@ -862,7 +1270,7 @@ class RelayService : Service() {
             withStopAction(
                 museNotification()
                     .setContentTitle("Muse Bridge")
-                    .setContentText("Assistência remota ativa — toque para parar")
+                    .setContentText("Assistência remota ativa — PARAR encerra")
                     .addAction(R.drawable.ic_muse_notification, "PARAR", stopPending)
             ).build()
         )
@@ -891,7 +1299,7 @@ class RelayService : Service() {
             .apply()
     }
 
-    private fun connect() {
+    private fun connect(force: Boolean = false) {
         // Idempotente: se já há uma conexão viva, não há nada a
         // fazer. Sem isso, cada startForegroundService (a
         // MainActivity chama sempre no onCreate) derrubava a conexão
@@ -902,7 +1310,26 @@ class RelayService : Service() {
         // quando a conexão morre em silêncio: antes, um socket
         // half-open mantinha serverConnected=true para sempre e
         // este return bloqueava qualquer reconnect.
-        if (serverConnected && relayClient != null) return
+        // [force] (Reconectar manual, revogação, volta da rede)
+        // ignora o guarda: quem pede sabe que o socket atual não
+        // presta — half-open ainda não declarado pelo watchdog ou
+        // preso à rede anterior. O corpo abaixo já fecha o
+        // cliente velho com guarda de identidade, cancela o
+        // reenvio de troca de chaves e zera o canal (F-13).
+        if (!force && serverConnected && relayClient != null) return
+        if (force) {
+            // Fatos da época velha não vazam para a nova: sem
+            // isto, museOnline=true residual faria o status
+            // dizer "Preparando canal" com socket ainda abrindo.
+            serverConnected = false
+            museOnline = false
+            wasServerConnected = false
+            // Revogação passa por aqui com token novo: a fila do
+            // pareamento antigo é limpa com registro (P0-4/F-10)
+            // e o hash desta instância acompanha.
+            checkOutboundQueueToken()
+            instanceQueueTokenHash = queueTokenHash
+        }
         // Um reconnect agendado não pode matar a conexão nova.
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         reconnectRunnable = null
@@ -921,6 +1348,9 @@ class RelayService : Service() {
         // quando o Muse entrar na sala nesta época. Cobre também
         // o ramo de chave expirada logo abaixo.
         cancelKeyExchangeRetry(resetCount = true)
+        // Zera as chaves da época anterior no ato (F-13): o canal
+        // substituído não fica com material de chave vivo na memória.
+        crypto.discard()
         crypto = CryptoChannel()
         if (PairingStore(this).isExpired()) {
             // Mesma limpeza dos outros caminhos de expiração
@@ -1355,11 +1785,20 @@ class RelayService : Service() {
         diagRetryNextDelayMs = keyExchangeNextDelayMs
     }
 
+    /** Aviso de conexão do Muse (requisito do Jonathas: toda
+     *  conexão avisa). Canal de avisos (importância alta) para
+     *  ser percebido; tocar abre o app (contentIntent da base)
+     *  e dispensa o aviso (autoCancel). Chamado no peer-online,
+     *  ou seja, a cada entrada do Muse na sala — inclusive
+     *  quando o próprio telefone reconecta com o Muse já lá,
+     *  que também é uma conexão nova de verdade. Se a permissão
+     *  POST_NOTIFICATIONS estiver negada, o sistema descarta em
+     *  silêncio e a tela inicial diz isso (MainActivity). */
     private fun notifyConnection(text: String) {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             1,
-            museNotification()
+            museNotification("bridge_alerts")
                 .setContentTitle("Muse Bridge")
                 .setContentText(text)
                 .setAutoCancel(true)
@@ -1368,12 +1807,16 @@ class RelayService : Service() {
     }
 
     /** Avisa quando um upload ao Drive termina (ou falha), para o
-     *  usuário não precisar ficar olhando o app. */
+     *  usuário não precisar ficar olhando o app. ID 3, próprio:
+     *  antes era 2, o MESMO da notificação persistente do
+     *  serviço — o aviso de upload substituía a fixa (e o
+     *  próximo setStatus substituía o aviso), e dispensar o
+     *  aviso podia levar a persistente junto. */
     private fun notifyUpload(title: String, text: String) {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
-            2,
-            museNotification()
+            3,
+            museNotification("bridge_alerts")
                 .setContentTitle(title)
                 .setContentText(text)
                 .setAutoCancel(true)
@@ -1384,16 +1827,24 @@ class RelayService : Service() {
     private fun onRelayBlob(base64Data: String) {
         // Limite de blob: 1 MB decodificado (V-J). O base64 tem ~4/3
         // do tamanho decodificado; 1.400.000 caracteres cobrem 1 MB.
+        // Blob inválido em inundação não gera linha por blob
+        // (F-08): primeiro da janela registra, o resto conta e
+        // vira resumo com contador (reportRepeatedEvent).
         if (base64Data.length > 1_400_000) {
-            audit("blob_oversize", "chars=${base64Data.length}")
-            ActivityLog.log(this, "Blob ignorado: maior que 1 MB.")
+            reportRepeatedEvent(
+                "blob_oversize",
+                "chars=${base64Data.length}",
+                "Mensagem ignorada: maior que 1 MB."
+            )
             return
         }
         val envelope = try {
             CryptoChannel.b64decode(base64Data)
         } catch (_: Exception) {
-            audit("blob_bad_base64")
-            ActivityLog.log(this, "Blob ignorado: base64 inválido.")
+            reportRepeatedEvent(
+                "blob_bad_base64", "",
+                "Mensagem ignorada: formato ilegível."
+            )
             return
         }
         // Troca de chaves: o único blob em texto. Qualquer outro blob
@@ -1403,12 +1854,12 @@ class RelayService : Service() {
         try {
             val obj = org.json.JSONObject(asText)
             if (obj.optString("type") == "key-exchange") {
-                // Re-handshake: o Muse respondeu a uma troca de
-                // chaves com o canal já estabelecido (ex.: ele
-                // completou um re-handshake e reenviou a dele).
-                // Completar de novo é seguro (as chaves derivadas
-                // são as mesmas quando a chave pública é a mesma, e
-                // os contadores zeram dos dois lados juntos).
+                // Re-handshake (F-03): época nova deriva chaves
+                // novas e só então os contadores zeram; reenvio da
+                // época vigente é no-op idempotente (não zera nada)
+                // e época antiga capturada é recusada. Ver
+                // CryptoChannel (protocolo v3 com legado v2
+                // explícito para a transição da build #194).
                 val wasReady = crypto.ready
                 if (crypto.completeKeyExchange(
                         obj,
@@ -1418,8 +1869,15 @@ class RelayService : Service() {
                     )
                 ) {
                     if (wasReady) {
-                        audit("e2e_rehandshake")
-                        ActivityLog.log(this, "Re-handshake E2E com o Muse.")
+                        // Registro agregado (F-08): troca de chaves
+                        // repetida (replay ou reconexão em rajada)
+                        // não inunda auditoria/Histórico; o efeito
+                        // (canal, descarga, instruções) acontece
+                        // sempre, só o registro é resumido.
+                        reportRepeatedEvent(
+                            "e2e_rehandshake", "",
+                            "Canal seguro renovado com o Muse."
+                        )
                     }
                     // Canal completo é um dos fins legítimos do
                     // reenvio com backoff (P1-3). O instante da
@@ -1429,8 +1887,26 @@ class RelayService : Service() {
                     cancelKeyExchangeRetry(resetCount = true)
                     diagLastKeyExchangeWallMs = crypto.lastCompletedWallMs
                         .takeIf { it > 0 }
-                    audit("e2e_established")
-                    ActivityLog.log(this, "Canal criptografado estabelecido com o Muse.")
+                    reportRepeatedEvent(
+                        "e2e_established",
+                        // Legado v2 explícito (transição #194):
+                        // nunca silencioso, para o diagnóstico não
+                        // fingir o protocolo novo (F-03).
+                        if (crypto.negotiatedVersion == 2) {
+                            "protocolo legado v2 (par antigo)"
+                        } else {
+                            "protocolo v3"
+                        },
+                        "Canal seguro estabelecido com o Muse."
+                    )
+                    if (crypto.lastCompleteWasDuplicate) {
+                        // Reenvio da época vigente (retry/replay da
+                        // troca): canal e contadores intactos; não
+                        // descarrega fila nem reenvia instruções de
+                        // novo (amplificação sem ganho).
+                        updateConnectionStatus()
+                        return
+                    }
                     // Descarga da fila ANTES das instruções (P0-4):
                     // um assist-ended ou resultado guardado durante
                     // a queda sai antes de instructions/device-info
@@ -1448,10 +1924,13 @@ class RelayService : Service() {
                     updateConnectionStatus()
                     sendMuseInstructions()
                 } else {
-                    audit("key_exchange_rejected", "hmac inválido")
-                    ActivityLog.log(
-                        this,
-                        "Troca de chaves recusada: HMAC inválido (peer sem o token)."
+                    reportRepeatedEvent(
+                        "key_exchange_rejected",
+                        // Motivo real (hmac/downgrade/replay_epoch/
+                        // papel…), não "hmac inválido" genérico:
+                        // diagnóstico falso esconde ataque (F-03).
+                        crypto.lastRejectReason ?: "recusada",
+                        "Tentativa de conexão recusada: sem a chave certa."
                     )
                 }
                 return
@@ -1459,8 +1938,11 @@ class RelayService : Service() {
         } catch (_: Exception) { /* não é JSON em texto: tenta decifrar */ }
         val inner = crypto.decrypt(envelope)
         if (inner == null) {
-            audit("decrypt_failed")
-            ActivityLog.log(this, "Blob ignorado: falha na decifragem ou replay.")
+            reportRepeatedEvent(
+                "decrypt_failed", "",
+                "Mensagem ignorada: não passou na verificação " +
+                    "de segurança."
+            )
             return
         }
         onDecryptedCommand(inner)
@@ -1932,10 +2414,13 @@ class RelayService : Service() {
         }
         if (stored == hash) return true
         queueTokenHash = hash
-        // Pareamento trocou (revogação): o reenvio da troca de
-        // chaves da época antiga para aqui também (P1-3), mesmo
-        // se esta instância ainda estiver viva executando um
-        // comando do pareamento anterior.
+        // Pareamento trocou (revogação): transferência da época
+        // antiga para aqui também (F-10), mesmo se a thread dela
+        // ainda estiver viva nesta ou na instância anterior.
+        cancelActiveTransfers("pairing_revoked")
+        // O reenvio da troca de chaves da época antiga para aqui
+        // também (P1-3), mesmo se esta instância ainda estiver
+        // viva executando um comando do pareamento anterior.
         cancelKeyExchangeRetry(resetCount = true)
         clearOutboundQueue("pairing_revoked", "pareamento revogado")
         return false
@@ -2059,158 +2544,423 @@ class RelayService : Service() {
         return relayClient?.sendBlob(encoded) ?: false
     }
 
-    /** Streams a file to Muse in 320 KB chunks, with a window of 5
-     *  chunks in flight: each chunk is acked by Muse, missing acks
-     *  are retried. Larger window = much faster than stop-and-wait. */
-    private fun sendFile(path: String) {
-        val file = java.io.File(path)
-        if (!file.isFile) {
+    /** Envia um arquivo ao Muse em blocos de 320 KB, janela de 5
+     *  em voo, cada bloco confirmado (ack) pelo Muse.
+     *
+     *  F-09 (Fase B): os blocos são lidos SOB DEMANDA e só a janela
+     *  fica em memória (no máximo SEND_WINDOW blocos codificados),
+     *  nunca o arquivo inteiro — antes, um arquivo de vários GB
+     *  estourava a memória antes do primeiro bloco sair. A leitura
+     *  preenche o bloco inteiro (read pode devolver parcial; o
+     *  cliente grava por índice × 320 KB, então bloco curto no
+     *  meio corromperia o arquivo recebido).
+     *
+     *  Prazos: sem ack novo por SEND_ACK_TIMEOUT_MS ou estourado o
+     *  prazo total proporcional ao tamanho, o envio aborta com
+     *  send-error registrado e a fila de comandos destrava — antes
+     *  esperava para sempre. F-10: a guarda de transferência é
+     *  conferida a cada volta do laço (expiração/revogação/
+     *  Desligar interrompem no bloco seguinte). [file] é o File
+     *  canonicalizado validado (F-12); [rawPath] só ecoa no
+     *  protocolo de resposta, nunca em registro. */
+    private fun sendFile(file: java.io.File, rawPath: String) {
+        val name = LogNames.reduced(file.name)
+        if (!file.isFile || !BridgeCommandExecutor.stillValid(file)) {
+            auditFileCommand("send", "error:not_a_file", name = name)
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "send-error")
-                put("path", path)
+                put("path", rawPath)
                 put("error", "not a file")
             })
             return
         }
-        val chunkSize = 320 * 1024
-        val total = ((file.length() + chunkSize - 1) / chunkSize).toInt()
-        val window = 5
-        sendBlobJson(org.json.JSONObject().apply {
-            put("cmd", "send-start")
-            put("name", file.name)
-            put("size", file.length())
-            put("chunks", total)
-        })
-        val acked = mutableSetOf<Int>()
-        synchronized(ackLock) { ackedIndices = acked }
-        val chunks = mutableListOf<String>()
-        java.io.FileInputStream(file).use { input ->
-            val buf = ByteArray(chunkSize)
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                chunks.add(android.util.Base64.encodeToString(
-                    buf.copyOf(read), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
-                ))
+        val size = file.length()
+        val totalChunks =
+            ((size + SEND_CHUNK_BYTES - 1) / SEND_CHUNK_BYTES).toInt()
+        val startGeneration = transferCancelGeneration.get()
+        val startMs = SystemClock.elapsedRealtime()
+        val totalTimeoutMs =
+            SEND_TOTAL_BASE_MS + totalChunks * SEND_TOTAL_PER_CHUNK_MS
+        activeTransferLabel = "envio de $name ao Muse"
+        try {
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "send-start")
+                put("name", file.name)
+                put("size", size)
+                put("chunks", totalChunks)
+            })
+            val acked = mutableSetOf<Int>()
+            synchronized(ackLock) { ackedIndices = acked }
+            // Janela em memória: só blocos ainda não confirmados,
+            // dentro de [base, base + SEND_WINDOW).
+            val buffered = mutableMapOf<Int, String>()
+            val lastSentMs = mutableMapOf<Int, Long>()
+            var nextToRead = 0
+            var lastProgressMs = startMs
+            var lastAckedCount = 0
+
+            fun fail(reason: String, historyText: String) {
+                clearActionProgress()
+                auditFileCommand(
+                    "send", "error:$reason",
+                    sizeBytes = size, name = name
+                )
+                ActivityLog.log(this, historyText)
+                sendBlobJson(org.json.JSONObject().apply {
+                    put("cmd", "send-error")
+                    put("path", rawPath)
+                    put("error", reason)
+                })
             }
-        }
-        val totalChunks = chunks.size
-        while (acked.size < totalChunks) {
-            val base = (0 until totalChunks).firstOrNull { !acked.contains(it) } ?: break
-            for (i in base until minOf(base + window, totalChunks)) {
-                if (!acked.contains(i)) {
-                    // Chunk nunca enfileira (NEVER_QUEUE, P0-4): se
-                    // ele não sai, o canal caiu no meio da
-                    // transferência e o ack nunca vem — sem este
-                    // aborto, o loop abaixo giraria para sempre
-                    // reenviando a janela para um socket morto. O
-                    // send-error, esse sim, enfileira e chega ao
-                    // Muse quando o canal voltar (dentro do TTL),
-                    // para ele não ficar esperando o resto do
-                    // arquivo. (Se o canal estiver half-open ainda
-                    // não detectado, o send() aceita os chunks e o
-                    // aborto só vem quando o watchdog declarar a
-                    // morte, em até ~75 s.)
-                    val chunkSent = sendBlobJson(org.json.JSONObject().apply {
-                        put("cmd", "send-chunk")
-                        put("index", i)
-                        put("data", chunks[i])
-                    })
-                    if (!chunkSent) {
-                        clearActionProgress()
-                        ActivityLog.log(
-                            this,
-                            "Envio de arquivo interrompido: canal caiu no meio da transferência (${file.name})."
+
+            java.io.FileInputStream(file).use { input ->
+                val buf = ByteArray(SEND_CHUNK_BYTES)
+                while (true) {
+                    val ackedCount = synchronized(ackLock) { acked.size }
+                    if (ackedCount >= totalChunks) break
+                    val now = SystemClock.elapsedRealtime()
+                    if (ackedCount > lastAckedCount) {
+                        lastAckedCount = ackedCount
+                        lastProgressMs = now
+                    }
+                    transferAbortReason(startGeneration)?.let { reason ->
+                        fail(
+                            reason,
+                            "Envio interrompido ($name): " +
+                                transferAbortLabel(reason)
                         )
-                        sendBlobJson(org.json.JSONObject().apply {
-                            put("cmd", "send-error")
-                            put("path", path)
-                            put("error", "channel_lost")
-                        })
                         return
                     }
+                    if (now - lastProgressMs > SEND_ACK_TIMEOUT_MS) {
+                        fail(
+                            "ack_timeout",
+                            "Envio interrompido ($name): o Muse " +
+                                "parou de confirmar o recebimento."
+                        )
+                        return
+                    }
+                    if (now - startMs > totalTimeoutMs) {
+                        fail(
+                            "total_timeout",
+                            "Envio interrompido ($name): demorou " +
+                                "demais para o tamanho do arquivo."
+                        )
+                        return
+                    }
+                    // Base da janela: primeiro bloco não confirmado.
+                    val base = synchronized(ackLock) {
+                        (0 until totalChunks).firstOrNull { it !in acked }
+                    } ?: break
+                    buffered.keys.retainAll { it >= base }
+                    // Lê sob demanda até encher a janela.
+                    while (nextToRead < totalChunks &&
+                        nextToRead < base + SEND_WINDOW
+                    ) {
+                        var filled = 0
+                        while (filled < SEND_CHUNK_BYTES) {
+                            val read = input.read(
+                                buf, filled, SEND_CHUNK_BYTES - filled
+                            )
+                            if (read <= 0) break
+                            filled += read
+                        }
+                        if (filled == 0) {
+                            fail(
+                                "file_changed",
+                                "Envio interrompido ($name): o " +
+                                    "arquivo mudou durante o envio."
+                            )
+                            return
+                        }
+                        buffered[nextToRead] =
+                            android.util.Base64.encodeToString(
+                                buf.copyOf(filled),
+                                android.util.Base64.URL_SAFE or
+                                    android.util.Base64.NO_WRAP
+                            )
+                        nextToRead++
+                    }
+                    // Envia os não confirmados da janela; reenvia
+                    // quem está sem confirmação há SEND_RESEND_MS.
+                    for (i in base until minOf(
+                        base + SEND_WINDOW, totalChunks
+                    )) {
+                        val isAcked = synchronized(ackLock) { i in acked }
+                        if (isAcked) continue
+                        val data = buffered[i] ?: continue
+                        val lastSent = lastSentMs[i]
+                        if (lastSent != null &&
+                            now - lastSent < SEND_RESEND_MS
+                        ) {
+                            continue
+                        }
+                        val chunkSent = sendBlobJson(
+                            org.json.JSONObject().apply {
+                                put("cmd", "send-chunk")
+                                put("index", i)
+                                put("data", data)
+                            }
+                        )
+                        if (!chunkSent) {
+                            // Bloco nunca enfileira (P0-4): canal
+                            // caiu no meio; o send-error enfileira
+                            // e avisa o Muse quando voltar.
+                            fail(
+                                "channel_lost",
+                                "Envio interrompido ($name): a " +
+                                    "conexão caiu no meio da " +
+                                    "transferência."
+                            )
+                            return
+                        }
+                        lastSentMs[i] = now
+                    }
+                    if (totalChunks > 0) {
+                        setActionProgress(
+                            "Enviando ${file.name} ao Muse",
+                            ackedCount * 100 / totalChunks
+                        )
+                    }
+                    synchronized(ackLock) { ackLock.wait(SEND_POLL_MS) }
                 }
             }
-            setActionProgress(
-                "Enviando ${file.name} ao Muse",
-                acked.size * 100 / totalChunks
+            // Corte detectado depois do último ack: não declara
+            // sucesso sob chave vencida/revogada (F-10).
+            transferAbortReason(startGeneration)?.let { reason ->
+                clearActionProgress()
+                auditFileCommand(
+                    "send", "error:$reason",
+                    sizeBytes = size, name = name
+                )
+                ActivityLog.log(
+                    this,
+                    "Envio interrompido ($name): " +
+                        transferAbortLabel(reason)
+                )
+                sendBlobJson(org.json.JSONObject().apply {
+                    put("cmd", "send-error")
+                    put("path", rawPath)
+                    put("error", reason)
+                })
+                return
+            }
+            clearActionProgress()
+            auditFileCommand(
+                "send", "ok", sizeBytes = size, name = name
             )
-            synchronized(ackLock) { ackLock.wait(2000) }
+            ActivityLog.log(this, "Arquivo enviado ao Muse: $name.")
+            triggerCelebration()
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "send-done")
+                put("name", file.name)
+                put("size", size)
+            })
+        } catch (_: InterruptedException) {
+            // shutdownNow (destruição do serviço/revogação) durante
+            // a espera de ack: registra e destrava a fila.
+            clearActionProgress()
+            auditFileCommand(
+                "send", "error:interrupted",
+                sizeBytes = size, name = name
+            )
+            ActivityLog.log(
+                this, "Envio interrompido ($name): serviço reiniciado."
+            )
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "send-error")
+                put("path", rawPath)
+                put("error", "interrupted")
+            })
+        } finally {
+            activeTransferLabel = null
         }
-        clearActionProgress()
-        ActivityLog.log(this, "Arquivo enviado ao Muse: ${file.name}.")
-        triggerCelebration()
-        sendBlobJson(org.json.JSONObject().apply {
-            put("cmd", "send-done")
-            put("name", file.name)
-            put("size", file.length())
-        })
     }
 
-    /** Padrão: uploads ao Drive só acontecem no Wi-Fi. O Jonathas
-     *  pode liberar os dados móveis na aba Drive do app. Sem rede
-     *  nenhuma, deixa o upload tentar e falhar pelo erro de rede. */
-    private fun isMobileDataUploadBlocked(): Boolean {
+    /** Rótulo amigável do motivo de corte de transferência. */
+    private fun transferAbortLabel(reason: String): String =
+        when (reason) {
+            "key_expired" -> "a chave de acesso expirou."
+            "pairing_revoked" -> "o pareamento foi revogado."
+            "user_shutdown" -> "o Bridge foi desligado."
+            "service_restarted" -> "o serviço foi reiniciado."
+            "no_network" -> "ficou sem rede."
+            "mobile_data_not_allowed" ->
+                "a rede caiu para dados móveis, que estão " +
+                    "bloqueados para uploads."
+            "path_changed" -> "o caminho do arquivo mudou."
+            else -> "transferência cancelada."
+        }
+
+    /** Transportes da rede ativa para a política de upload
+     *  (F-14). Conjunto vazio = sem rede detectável. */
+    private fun activeTransports(): Set<String> {
+        val cm = getSystemService(CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            ?: return emptySet()
+        val transports = mutableSetOf<String>()
+        if (caps.hasTransport(
+                android.net.NetworkCapabilities.TRANSPORT_WIFI
+            )
+        ) transports.add("wifi")
+        if (caps.hasTransport(
+                android.net.NetworkCapabilities.TRANSPORT_CELLULAR
+            )
+        ) transports.add("cellular")
+        if (caps.hasTransport(
+                android.net.NetworkCapabilities.TRANSPORT_ETHERNET
+            )
+        ) transports.add("ethernet")
+        if (caps.hasTransport(
+                android.net.NetworkCapabilities.TRANSPORT_VPN
+            )
+        ) transports.add("vpn")
+        if (transports.isEmpty()) transports.add("other")
+        return transports
+    }
+
+    /** Bloqueio de rede do upload ao Drive (F-14): política pura
+     *  em DriveUpload.networkBlockReason. Conferido no início E
+     *  durante o upload (guarda do stream). */
+    private fun uploadNetworkBlockReason(): String? {
         val prefs = getSharedPreferences("bridge_prefs", MODE_PRIVATE)
-        if (prefs.getBoolean("allow_mobile_uploads", false)) return false
-        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        val onWifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-        val onCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
-        return !onWifi && onCellular
+        val allowMobile = prefs.getBoolean("allow_mobile_uploads", false)
+        return DriveUpload.networkBlockReason(
+            allowMobile, activeTransports()
+        )
     }
 
     /** Uploads a file straight from the phone to a Drive folder.
      *  Muse names the source file and the destination folder over the
      *  relay; the file never travels through Muse. Needs the Google
      *  Drive account connected in the app menu. Progress and the
-     *  result go back to Muse over the relay. */
-    private fun uploadToDrive(path: String, driveFolderId: String) {
-        val file = java.io.File(path)
-        if (!file.isFile) {
-            ActivityLog.log(this, "Upload recusado: arquivo não encontrado ($path).")
+     *  result go back to Muse over the relay.
+     *
+     *  F-10/F-14 (Fase B): destino validado (formato + pasta
+     *  acessível quando verificável), rede conferida durante todo
+     *  o upload e guarda de transferência (expiração/revogação/
+     *  Desligar) no stream de leitura — nenhum upload conclui
+     *  após o corte detectado; se concluir no servidor antes da
+     *  detecção, o arquivo criado é apagado e o fato registrado.
+     *  [file] é o canonicalizado validado (F-12). */
+    private fun uploadToDrive(
+        file: java.io.File,
+        rawPath: String,
+        driveFolderId: String
+    ) {
+        val name = LogNames.reduced(file.name)
+        fun refuse(error: String, historyText: String) {
+            auditFileCommand(
+                "upload_to_drive", "error:$error", name = name
+            )
+            ActivityLog.log(this, historyText)
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
-                put("path", path)
-                put("error", "not a file")
+                put("path", rawPath)
+                put("error", error)
             })
+        }
+        if (!file.isFile || !BridgeCommandExecutor.stillValid(file)) {
+            refuse(
+                "not a file",
+                "Upload recusado: arquivo não encontrado ($name)."
+            )
             return
         }
-        if (isMobileDataUploadBlocked()) {
-            ActivityLog.log(this, "Upload recusado: só Wi-Fi (dados móveis desligados para uploads).")
-            setTransientDetail("Upload recusado: sem Wi-Fi. Libere os dados móveis na aba Drive ou conecte ao Wi-Fi.")
-            sendBlobJson(org.json.JSONObject().apply {
-                put("cmd", "upload-error")
-                put("path", path)
-                put("error", "mobile_data_not_allowed")
-            })
+        if (!DriveUpload.isValidFolderId(driveFolderId)) {
+            refuse(
+                "invalid_drive_folder_id",
+                "Upload recusado: pasta de destino inválida ($name)."
+            )
+            return
+        }
+        uploadNetworkBlockReason()?.let { reason ->
+            if (reason == "no_network") {
+                setTransientDetail(
+                    "Upload recusado: sem rede. Conecte ao Wi-Fi " +
+                        "e tente de novo."
+                )
+                refuse(
+                    reason,
+                    "Upload recusado: sem rede ($name)."
+                )
+            } else {
+                setTransientDetail(
+                    "Upload recusado: sem Wi-Fi. Libere os dados " +
+                        "móveis na aba Drive ou conecte ao Wi-Fi."
+                )
+                refuse(
+                    reason,
+                    "Upload recusado: só Wi-Fi (dados móveis " +
+                        "bloqueados para uploads)."
+                )
+            }
             return
         }
         val drive = DriveAccount.driveService(this)
         if (drive == null) {
-            ActivityLog.log(this, "Upload recusado: Drive não conectado.")
             setTransientDetail("Drive não conectado: conecte no menu do app.")
-            sendBlobJson(org.json.JSONObject().apply {
-                put("cmd", "upload-error")
-                put("path", path)
-                put("error", "drive_not_connected")
-            })
+            refuse(
+                "drive_not_connected",
+                "Upload recusado: Drive não conectado."
+            )
             return
         }
-        ActivityLog.log(this, "Upload iniciado: ${file.name} (${file.length()} bytes).")
+        val uploader = DriveUpload(this)
+        when (uploader.verifyDestination(drive, driveFolderId)) {
+            DriveUpload.DestinationCheck.NOT_A_FOLDER -> {
+                refuse(
+                    "destination_not_folder",
+                    "Upload recusado: o destino no Drive não é " +
+                        "uma pasta acessível ($name)."
+                )
+                return
+            }
+            DriveUpload.DestinationCheck.UNVERIFIABLE -> {
+                // Escopo DRIVE_FILE pode não deixar ler a pasta
+                // mesmo aceitando-a como destino: prossegue, mas
+                // registrado (nunca o ID da pasta no registro).
+                audit("drive_destination_unverifiable", "name=$name")
+            }
+            DriveUpload.DestinationCheck.OK -> { /* segue */ }
+        }
+        val size = file.length()
+        val startGeneration = transferCancelGeneration.get()
+        activeTransferLabel = "upload de $name ao Drive"
+        ActivityLog.log(this, "Upload iniciado: $name ($size bytes).")
         sendBlobJson(org.json.JSONObject().apply {
             put("cmd", "upload-start")
             put("name", file.name)
-            put("size", file.length())
+            put("size", size)
         })
         setTransientDetail("Enviando ${file.name} ao Drive...")
         setActionProgress("Enviando ${file.name} ao Drive", 0)
+        // Guarda conferida pelo stream a cada bloco, com a
+        // resposta reaproveitada por UPLOAD_GUARD_CHECK_MS.
+        var guardCheckedMs = 0L
+        var guardReason: String? = null
+        val abortReason: () -> String? = {
+            val now = SystemClock.elapsedRealtime()
+            if (guardReason == null &&
+                now - guardCheckedMs >= UPLOAD_GUARD_CHECK_MS
+            ) {
+                guardCheckedMs = now
+                guardReason = transferAbortReason(startGeneration)
+                    ?: uploadNetworkBlockReason()
+            }
+            guardReason
+        }
         try {
             var lastSent = -1
-            val driveFileId = DriveUpload(this).uploadFile(
-                drive, file, driveFolderId
+            val driveFileId = uploader.uploadFile(
+                drive, file, driveFolderId, abortReason
             ) { progress ->
-                val pct = (100 * progress.uploadedBytes / progress.totalBytes).toInt()
+                val pct = if (progress.totalBytes > 0) {
+                    (100 * progress.uploadedBytes /
+                        progress.totalBytes).toInt()
+                } else {
+                    100
+                }
                 setActionProgress("Enviando ${file.name} ao Drive", pct)
                 if (pct != lastSent && pct % 10 == 0) {
                     lastSent = pct
@@ -2222,27 +2972,96 @@ class RelayService : Service() {
                     })
                 }
             }
+            // Corte detectado depois de concluir no servidor:
+            // apaga o arquivo criado e registra — o upload não
+            // "conclui" sob chave vencida/revogada (F-10).
+            val lateAbort = transferAbortReason(startGeneration)
+                ?: uploadNetworkBlockReason()
+            if (lateAbort != null) {
+                val deleted = uploader.deleteFile(drive, driveFileId)
+                clearActionProgress()
+                auditFileCommand(
+                    "upload_to_drive",
+                    "error:${lateAbort}_after_upload " +
+                        "deleted=$deleted",
+                    sizeBytes = size, name = name
+                )
+                ActivityLog.log(
+                    this,
+                    "Upload interrompido ($name): " +
+                        transferAbortLabel(lateAbort) +
+                        if (deleted) {
+                            " O arquivo criado no Drive foi apagado."
+                        } else {
+                            " Não foi possível apagar o arquivo " +
+                                "criado no Drive; confira lá."
+                        }
+                )
+                notifyUpload(
+                    "Upload interrompido",
+                    "$name não foi enviado ao Drive."
+                )
+                sendBlobJson(org.json.JSONObject().apply {
+                    put("cmd", "upload-error")
+                    put("path", rawPath)
+                    put("error", lateAbort)
+                })
+                return
+            }
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-done")
                 put("name", file.name)
-                put("size", file.length())
+                put("size", size)
                 put("drive_file_id", driveFileId)
             })
             clearActionProgress()
-            ActivityLog.log(this, "Upload concluído: ${file.name}.")
+            auditFileCommand(
+                "upload_to_drive", "ok",
+                sizeBytes = size, name = name
+            )
+            ActivityLog.log(this, "Upload concluído: $name.")
             notifyUpload("Upload concluído", "${file.name} foi enviado ao Drive.")
             triggerCelebration()
             setTransientDetail("Upload concluído: ${file.name}")
+        } catch (e: UploadAbortedException) {
+            clearActionProgress()
+            auditFileCommand(
+                "upload_to_drive", "error:${e.reason}",
+                sizeBytes = size, name = name
+            )
+            ActivityLog.log(
+                this,
+                "Upload interrompido ($name): " +
+                    transferAbortLabel(e.reason)
+            )
+            notifyUpload(
+                "Upload interrompido",
+                "$name não foi enviado ao Drive."
+            )
+            setTransientDetail(
+                "Upload interrompido: " + transferAbortLabel(e.reason)
+            )
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "upload-error")
+                put("path", rawPath)
+                put("error", e.reason)
+            })
         } catch (e: Exception) {
             clearActionProgress()
-            ActivityLog.log(this, "Upload falhou: ${file.name} (${e.message}).")
+            auditFileCommand(
+                "upload_to_drive", "error:upload_failed",
+                sizeBytes = size, name = name
+            )
+            ActivityLog.log(this, "Upload falhou: $name (${e.message}).")
             notifyUpload("Upload falhou", "Não foi possível enviar ${file.name} ao Drive.")
             setTransientDetail("Erro no upload: ${e.message}")
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "upload-error")
-                put("path", path)
+                put("path", rawPath)
                 put("error", e.message ?: "upload failed")
             })
+        } finally {
+            activeTransferLabel = null
         }
     }
 
@@ -2262,6 +3081,7 @@ class RelayService : Service() {
     private fun handleCommand(plaintextJson: String) {
         commandExecutor.execute {
             if (PairingStore(this).isExpired()) {
+                cancelActiveTransfers("key_expired")
                 cancelKeyExchangeRetry(resetCount = true)
                 AssistSession.end("key_expired")
                 // Mesmo cuidado do expiryChecker (P0-2): disconnect()
@@ -2294,27 +3114,48 @@ class RelayService : Service() {
                 val action = cmd.optString("cmd")
                 val path = cmd.optString("path")
                 if (rateLimited()) {
-                    audit("rate_limited", action)
-                    ActivityLog.log(this, "Comando recusado: muitos comandos seguidos ($action).")
+                    // safeCmd: a ação vem do peer e não pode
+                    // injetar texto arbitrário no registro (F-07).
+                    audit("rate_limited", "cmd=${safeCmd(action)}")
+                    ActivityLog.log(this, "Comando recusado: muitos comandos seguidos (${safeCmd(action)}).")
                     sendBlobJson(org.json.JSONObject().apply {
                         put("cmd", action)
                         put("error", "rate_limited")
                     })
                     return@execute
                 }
-                val display = if (action == "move") {
-                    "${cmd.optString("src")} -> ${cmd.optString("dest")}"
-                } else {
-                    path
+                // Histórico com nome reduzido, nunca caminho
+                // completo (F-07). A redação central do
+                // ActivityLog é a segunda camada.
+                val display = when {
+                    action == "move" ->
+                        "${LogNames.reduced(cmd.optString("src"))} -> " +
+                            LogNames.reduced(cmd.optString("dest"))
+                    path.isNotEmpty() -> LogNames.reduced(path)
+                    else -> ""
                 }
-                ActivityLog.log(this, "Comando recebido: ${commandLabel(action)} ($display).")
+                ActivityLog.log(
+                    this,
+                    if (display.isEmpty()) {
+                        "Comando recebido: ${commandLabel(action)}."
+                    } else {
+                        "Comando recebido: " +
+                            "${commandLabel(action)} ($display)."
+                    }
+                )
                 if (action.startsWith("assist_")) {
                     handleAssistCommand(cmd, action)
                     return@execute
                 }
                 if (action == "send") {
-                    if (BridgeCommandExecutor.safeFile(path) == null) {
-                        ActivityLog.log(this, "Comando recusado: caminho fora do armazenamento ($path).")
+                    // Opera no File canonicalizado validado, nunca
+                    // reabre o caminho cru (F-12).
+                    val file = BridgeCommandExecutor.safeFile(path)
+                    if (file == null) {
+                        auditFileCommand(
+                            "send", "error:path_not_allowed"
+                        )
+                        ActivityLog.log(this, "Comando recusado: caminho fora da área permitida.")
                         sendBlobJson(org.json.JSONObject().apply {
                             put("cmd", "send-error")
                             put("path", path)
@@ -2323,15 +3164,23 @@ class RelayService : Service() {
                         return@execute
                     }
                     getSharedPreferences("relay_state", MODE_PRIVATE).edit()
-                        .putString("last_command", "send $path")
+                        .putString(
+                            "last_command",
+                            "send ${LogNames.reduced(path)}"
+                        )
                         .putLong("updated_at", System.currentTimeMillis())
                         .apply()
-                    sendFile(path)
+                    sendFile(file, path)
                     return@execute
                 }
                 if (action == "upload_to_drive") {
-                    if (BridgeCommandExecutor.safeFile(path) == null) {
-                        ActivityLog.log(this, "Comando recusado: caminho fora do armazenamento ($path).")
+                    val file = BridgeCommandExecutor.safeFile(path)
+                    if (file == null) {
+                        auditFileCommand(
+                            "upload_to_drive",
+                            "error:path_not_allowed"
+                        )
+                        ActivityLog.log(this, "Comando recusado: caminho fora da área permitida.")
                         sendBlobJson(org.json.JSONObject().apply {
                             put("cmd", "upload-error")
                             put("path", path)
@@ -2341,33 +3190,76 @@ class RelayService : Service() {
                     }
                     val driveFolderId = cmd.optString("drive_folder_id")
                     getSharedPreferences("relay_state", MODE_PRIVATE).edit()
-                        .putString("last_command", "upload_to_drive $path")
+                        .putString(
+                            "last_command",
+                            "upload_to_drive ${LogNames.reduced(path)}"
+                        )
                         .putLong("updated_at", System.currentTimeMillis())
                         .apply()
-                    uploadToDrive(path, driveFolderId)
+                    uploadToDrive(file, path, driveFolderId)
                     return@execute
                 }
                 val executor = BridgeCommandExecutor(this)
                 val result = org.json.JSONObject()
+                // Auditoria do comando de arquivo (F-07): resultado
+                // + tamanho/contagem + nome reduzido. O tamanho é
+                // lido antes da operação (apagar/mover mudam o
+                // estado); caminho fora da área permitida não
+                // registra nome nenhum.
+                var auditResult = "ok"
+                var auditSize: Long? = null
+                var auditCount: Int? = null
+                val auditTarget = if (action == "move") {
+                    BridgeCommandExecutor.safeFile(cmd.optString("src"))
+                } else {
+                    BridgeCommandExecutor.safeFile(path)
+                }
+                if (auditTarget != null && auditTarget.isFile) {
+                    auditSize = auditTarget.length()
+                }
+                val auditName = auditTarget?.name
                 when (action) {
-                    "count" -> result.put("count", executor.count(path))
-                    "exists" -> result.put("exists", executor.exists(path))
+                    "count" -> {
+                        val n = executor.count(path)
+                        result.put("count", n)
+                        auditCount = n
+                        if (auditTarget == null) {
+                            auditResult = "error:path_not_allowed"
+                        }
+                    }
+                    "exists" -> {
+                        val found = executor.exists(path)
+                        result.put("exists", found)
+                        auditCount = if (found) 1 else 0
+                        if (auditTarget == null) {
+                            auditResult = "error:path_not_allowed"
+                        }
+                    }
                     "mkdir" -> {
                         val r = executor.mkdir(path)
                         result.put("ok", r.ok)
-                        if (!r.ok) result.put("error", r.error)
+                        if (!r.ok) {
+                            result.put("error", r.error)
+                            auditResult = "error:${r.error}"
+                        }
                     }
                     "move" -> {
                         val r = executor.move(cmd.optString("src"), cmd.optString("dest"))
                         result.put("ok", r.ok)
-                        if (!r.ok) result.put("error", r.error)
+                        if (!r.ok) {
+                            result.put("error", r.error)
+                            auditResult = "error:${r.error}"
+                        }
                         result.put("src", cmd.optString("src"))
                         result.put("dest", cmd.optString("dest"))
                     }
                     "delete" -> {
                         val r = executor.delete(path)
                         result.put("ok", r.ok)
-                        if (!r.ok) result.put("error", r.error)
+                        if (!r.ok) {
+                            result.put("error", r.error)
+                            auditResult = "error:${r.error}"
+                        }
                     }
                     "list" -> {
                         val files = executor.list(path)
@@ -2387,6 +3279,10 @@ class RelayService : Service() {
                         result.put("files", arr)
                         result.put("count", files.size)
                         result.put("offset", offset)
+                        auditCount = files.size
+                        if (auditTarget == null) {
+                            auditResult = "error:path_not_allowed"
+                        }
                     }
                     "search" -> {
                         val files = executor.search(path, cmd.optString("query"))
@@ -2401,14 +3297,34 @@ class RelayService : Service() {
                         result.put("files", arr)
                         result.put("count", files.size)
                         result.put("query", cmd.optString("query"))
+                        auditCount = files.size
+                        if (auditTarget == null) {
+                            auditResult = "error:path_not_allowed"
+                        }
                     }
-                    else -> result.put("error", "unknown cmd: $action")
+                    else -> {
+                        result.put("error", "unknown cmd: $action")
+                        auditResult = "error:unknown_cmd"
+                    }
                 }
+                auditFileCommand(
+                    action, auditResult,
+                    sizeBytes = auditSize,
+                    count = auditCount,
+                    name = if (auditResult == "error:path_not_allowed") {
+                        null
+                    } else {
+                        auditName
+                    }
+                )
                 result.put("cmd", action)
                 result.put("path", path)
                 sendBlobJson(result)
                 getSharedPreferences("relay_state", MODE_PRIVATE).edit()
-                    .putString("last_command", "$action $path")
+                    .putString(
+                        "last_command",
+                        "${safeCmd(action)} ${LogNames.reduced(path)}"
+                    )
                     .putLong("updated_at", System.currentTimeMillis())
                     .apply()
             } catch (e: Exception) {

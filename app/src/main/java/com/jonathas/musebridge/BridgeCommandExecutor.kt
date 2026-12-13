@@ -32,6 +32,19 @@ import java.io.File
  * file, and delete never removes a non-empty directory. Nothing is
  * sent anywhere unless Muse asked for that exact command, and the
  * user approved directory access first.
+ *
+ * F-12 (Fase B): dentro da raiz, as subárvores de dados de OUTROS
+ * apps são recusadas para todo comando (ver BLOCKED_PREFIXES), e
+ * toda operação abre/mexe no File CANONICALIZADO devolvido pela
+ * guarda — nunca no caminho cru que veio do comando. Antes de
+ * mover/apagar/criar, o caminho é reconferido (stillValid): se um
+ * link simbólico foi trocado entre a conferência e a operação e o
+ * destino canonicalizado mudou (ou caiu numa área bloqueada/fora
+ * da raiz), a operação é recusada com "path_changed". Resta uma
+ * janela teórica entre a reconferência e a chamada ao sistema de
+ * arquivos (a API File não tem abertura atômica sem seguir links);
+ * ela exige um app local com escrita naquela pasta acertando o
+ * instante — registrado como resíduo, não dramatizado.
  */
 class BridgeCommandExecutor(private val context: Context) {
 
@@ -42,14 +55,56 @@ class BridgeCommandExecutor(private val context: Context) {
     companion object {
         private const val ALLOWED_ROOT = "/storage/emulated/0"
 
+        /** Subárvores dentro da raiz recusadas para TODO comando
+         *  (F-12), como prefixos de segmentos relativos à raiz,
+         *  comparados sem diferenciar maiúsculas:
+         *  - Android/data: dados externos de outros apps (caches,
+         *    bancos e arquivos de sessão que o app dono guardou
+         *    fora da área privada dele). Não é conteúdo do usuário
+         *    no sentido das pastas dele (fotos, documentos, ROMs
+         *    ficam em pastas próprias, ex.: "Emulador /Roms").
+         *  - Android/obb: arquivos de expansão de outros apps.
+         *  - .android_secure: área legada de apps movidos ao cartão.
+         *  Fora da lista de propósito: Android/media (é onde os
+         *  mensageiros guardam mídia DO usuário — backup legítimo),
+         *  DCIM/Download/Documentos (conteúdo do usuário; a
+         *  fronteira ali é o pareamento, não esta lista) e lixeiras
+         *  de gerenciadores de arquivo (recuperar um arquivo apagado
+         *  é uso legítimo). Se um emulador guardar ROMs/saves dentro
+         *  de Android/data, o caminho é mover para uma pasta própria
+         *  do usuário — decisão registrada, revisável pelo dono. */
+        private val BLOCKED_PREFIXES = listOf(
+            listOf("android", "data"),
+            listOf("android", "obb"),
+            listOf(".android_secure")
+        )
+
+        /** O caminho canonicalizado cai numa subárvore bloqueada? */
+        fun isBlocked(canonical: File): Boolean {
+            val root = File(ALLOWED_ROOT).canonicalFile
+            if (canonical == root) return false
+            if (!canonical.path.startsWith(root.path + "/")) return false
+            val segments = canonical.path
+                .removePrefix(root.path + "/")
+                .split("/")
+                .map { it.lowercase() }
+            return BLOCKED_PREFIXES.any { prefix ->
+                segments.size >= prefix.size &&
+                    segments.subList(0, prefix.size) == prefix
+            }
+        }
+
         /** Canonical path inside the shared storage, or null when the
-         *  path escapes it ("/..", symlinks, system paths). */
+         *  path escapes it ("/..", symlinks, system paths) or falls
+         *  in a blocked subtree (F-12). Quem chama DEVE operar neste
+         *  File devolvido, nunca reabrir o caminho cru. */
         fun safeFile(path: String): File? {
             return try {
                 val root = File(ALLOWED_ROOT).canonicalFile
                 val file = File(path).canonicalFile
-                if (file == root || file.path.startsWith(root.path + "/")) file
-                else null
+                val inside = file == root ||
+                    file.path.startsWith(root.path + "/")
+                if (inside && !isBlocked(file)) file else null
             } catch (_: Exception) {
                 null
             }
@@ -60,6 +115,14 @@ class BridgeCommandExecutor(private val context: Context) {
             val file = safeFile(path) ?: return null
             return if (file != File(ALLOWED_ROOT).canonicalFile) file else null
         }
+
+        /** Reconferência anti-troca (F-12): o File canonicalizado
+         *  validado continua canonicalizando para ele mesmo (e fora
+         *  das áreas bloqueadas) no instante da operação? Um link
+         *  simbólico trocado no caminho faz a canonicalização cair
+         *  em outro lugar e a operação é recusada. */
+        fun stillValid(canonical: File): Boolean =
+            safeFile(canonical.path) == canonical
     }
 
     fun count(path: String): Int {
@@ -99,6 +162,7 @@ class BridgeCommandExecutor(private val context: Context) {
             ?: return OpResult(false, "path_not_allowed")
         if (dir.isDirectory) return OpResult(true)
         if (dir.exists()) return OpResult(false, "already exists as a file")
+        if (!stillValid(dir)) return OpResult(false, "path_changed")
         return if (dir.mkdirs()) OpResult(true)
         else OpResult(false, "could not create directory")
     }
@@ -119,6 +183,9 @@ class BridgeCommandExecutor(private val context: Context) {
         if (parent != null && !parent.isDirectory) {
             return OpResult(false, "destination folder does not exist")
         }
+        if (!stillValid(from) || !stillValid(to)) {
+            return OpResult(false, "path_changed")
+        }
         return if (from.renameTo(to)) OpResult(true)
         else OpResult(false, "could not move")
     }
@@ -132,6 +199,7 @@ class BridgeCommandExecutor(private val context: Context) {
         if (file.isDirectory && (file.listFiles()?.isNotEmpty() == true)) {
             return OpResult(false, "directory is not empty")
         }
+        if (!stillValid(file)) return OpResult(false, "path_changed")
         return if (file.delete()) OpResult(true)
         else OpResult(false, "could not delete")
     }
