@@ -2,6 +2,27 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Segurança: provider exportado removido, F-01 (2026-12-12)
+
+> Achado crítico da revisão de segurança do canal de arquivos
+> (`docs/SEGURANCA_CANAL_ARQUIVOS.md`, F-01), confirmado por
+> leitura do manifest e da classe: o `MuseBridgeProvider` era
+> `exported="true"`, sem permissão, sem conferir token, validade
+> da chave ou chamador, e sem auditoria — qualquer app instalado
+> podia listar e ler arquivos do armazenamento compartilhado ao
+> alcance do Bridge, contornando pareamento, expiração/revogação
+> e audit log. Ele nunca foi usado (o caminho real é o relay
+> E2E) e foi removido por inteiro: classe apagada, entrada fora
+> do manifest, comentário no lugar proibindo reintroduzir
+> provider exportado sem permissão de assinatura e os mesmos
+> controles do relay. O `BridgeCommandExecutor` continua (o
+> RelayService o usa atrás do canal autenticado). Prova:
+> `test_security_provider.py` 5/5 (manifest sem provider, classe
+> ausente, nenhum ContentProvider nas fontes, `exported="true"`
+> só no launcher). Sem mudança de protocolo (sem flag day).
+> Builds anteriores à correção têm a superfície aberta enquanto
+> instaladas — instalar a build corrigida fecha.
+
 ## [Unreleased] — Timers e diagnóstico exportável, P1-3/P1-2 (2026-12-12)
 
 > Causa raiz: o `expiryChecker` era postado a cada
