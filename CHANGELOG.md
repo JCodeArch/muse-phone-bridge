@@ -2,6 +2,44 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Segurança Fase A: Worker (F-06, F-16, F-08 parcial) (2026-12-13)
+
+> Só `cloudflare-worker/src/index.js`; app #194 e clientes Python
+> atuais funcionam sem mudança (sem flag day). **Pendente de
+> deploy** — até lá, o Worker no ar continua com os furos.
+> Prova: `node test_worker_hardening.mjs` 40/40 executando o
+> Worker de verdade num harness local (mocks de Durable Object/
+> WebSocketPair). `test_relay_heartbeat.py` não foi reexecutado
+> (venv sem `cryptography` nesta VM; o Worker falso dele modela o
+> comportamento antigo e não exercita este JS — os comportamentos
+> equivalentes estão cobertos no harness Node).
+>
+> - **F-06 presença forjável — corrigido (pendente de deploy).**
+>   Causa raiz: o fetch público roteava qualquer caminho com
+>   `?device_id=` para a sala daquele id, então
+>   `POST /internal/presence?device_id=watch:<watch_id>` escrevia
+>   no objeto de presença sem autenticação. Agora o fetch público
+>   recusa `/internal/*`, `device_id=watch:*` e qualquer método
+>   que não seja GET em `/presence/<id>` (404); a escrita interna
+>   só chega via `stub.fetch` de uma sala de token, com header
+>   interno como tripwire fail-closed.
+> - **F-16 papel phone sem unicidade — corrigido (pendente de
+>   deploy).** Segundo `hello` phone despeja o socket antigo
+>   (1008 `phone replaced`, newest wins — o Reconectar legítimo
+>   nunca fica trancado fora da própria sala esperando stale) e
+>   socket despejado não retoma o papel por ping/blob (1008
+>   `superseded`, sem pong, sem presença, sem entrega). Close
+>   tardio do despejado não derruba a presença do novo.
+> - **F-08 (parte Worker) — tetos de frame e taxa.** Frame acima
+>   de 1 MiB fecha 1008 `frame too large` antes do parse (maior
+>   frame legítimo ~933 KB: entrada de fila de 700 KB cifrada +
+>   base64); token bucket por socket de 240 de rajada / 120/s
+>   sustentados fecha 1008 `rate limit` (uso legítimo: comandos
+>   20/10 s no app, chunks/acks limitados pela janela de 5, ping
+>   25 s); blob com `data` não-string fecha `bad blob`. O custo
+>   de blobs inválidos no app (audit/Histórico por blob) continua
+>   para a fase do app.
+
 ## [Unreleased] — Segurança: provider exportado removido, F-01 (2026-12-12)
 
 > Achado crítico da revisão de segurança do canal de arquivos

@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+// Testes do endurecimento do Worker (Fase A: F-06, F-16, F-08
+// parte Worker), executando cloudflare-worker/src/index.js de
+// verdade num harness local com mocks da plataforma (Durable
+// Object state/storage, WebSocketPair, namespace). Sem rede, sem
+// deploy: prova o código que vai subir, não o que está no ar.
+//
+// Rodar: node test_worker_hardening.mjs
+
+import worker, { RelayRoom } from "./cloudflare-worker/src/index.js";
+
+let passed = 0;
+let failed = 0;
+function check(name, ok, extra = "") {
+  if (ok) { passed++; console.log("PASS " + name); }
+  else { failed++; console.log("FAIL " + name + (extra ? " — " + extra : "")); }
+}
+const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+
+class FakeWS {
+  constructor() { this.sent = []; this.closed = null; this.att = null; }
+  send(s) { this.sent.push(JSON.parse(s)); }
+  close(code, reason) { this.closed = [code, reason]; }
+  serializeAttachment(a) { this.att = a; }
+  deserializeAttachment() { return this.att; }
+  lastOfType(t) { return [...this.sent].reverse().find((m) => m.type === t); }
+  countOfType(t) { return this.sent.filter((m) => m.type === t).length; }
+}
+
+globalThis.WebSocketPair = class {
+  constructor() { this[0] = new FakeWS(); this[1] = new FakeWS(); }
+};
+
+// O Response do Node recusa status 101 (upgrade); o da Cloudflare
+// aceita. Shim só no harness: 101 vira objeto simples com .status.
+const NativeResponse = globalThis.Response;
+globalThis.Response = class extends NativeResponse {
+  constructor(body, init = {}) {
+    if (init.status === 101) {
+      super(null, { status: 200 });
+      Object.defineProperty(this, "status", { value: 101 });
+      this.webSocket = init.webSocket;
+    } else {
+      super(body, init);
+    }
+  }
+};
+
+function makeEnv() {
+  const rooms = new Map();
+  const env = {
+    RELAY_ROOM: {
+      idFromName: (name) => name,
+      get: (name) => {
+        if (!rooms.has(name)) {
+          const storage = new Map();
+          const state = {
+            storage: {
+              get: async (k) => storage.get(k),
+              put: async (k, v) => { storage.set(k, v); },
+            },
+            getWebSockets: () => [],
+            acceptWebSocket(ws) { this.accepted = ws; },
+            waitUntil() {},
+          };
+          const room = new RelayRoom(state, env);
+          room.state = state;
+          rooms.set(name, room);
+        }
+        const room = rooms.get(name);
+        return { fetch: (req) => room.fetch(req), room };
+      },
+    },
+    rooms,
+  };
+  return env;
+}
+
+// Conecta um socket numa sala pelo fetch público (como o app/cliente).
+async function connect(env, deviceId) {
+  const res = await worker.fetch(
+    new Request("http://relay/?device_id=" + encodeURIComponent(deviceId)),
+    env
+  );
+  const room = env.rooms.get(deviceId);
+  return { res, room, ws: room.state.accepted };
+}
+const hello = (room, ws, role, extra = {}) =>
+  room.webSocketMessage(ws, JSON.stringify({ type: "hello", role, ...extra }));
+const send = (room, ws, obj) => room.webSocketMessage(ws, JSON.stringify(obj));
+async function presence(env, watchId) {
+  const res = await worker.fetch(
+    new Request("http://relay/presence/" + watchId), env);
+  return (await res.json()).online;
+}
+
+const WATCH = "257e0c5e-ec7b-4d0d-8cee-849e89f65fcf";
+const TOKEN = "tokenteste123";
+
+// ---------- fluxo normal intacto ----------
+{
+  const env = makeEnv();
+  const phone = await connect(env, TOKEN);
+  const muse = await connect(env, TOKEN);
+  await hello(phone.room, phone.ws, "phone", { watch_id: WATCH });
+  check("normal: phone hello-ok", !!phone.ws.lastOfType("hello-ok"));
+  await hello(muse.room, muse.ws, "muse");
+  check("normal: muse hello-ok", !!muse.ws.lastOfType("hello-ok"));
+  check("normal: phone avisado peer-online", !!phone.ws.lastOfType("peer-online"));
+  await send(muse.room, muse.ws, { type: "ping" });
+  check("normal: ping/pong muse", !!muse.ws.lastOfType("pong"));
+  await send(phone.room, phone.ws, { type: "ping" });
+  check("normal: ping/pong phone", !!phone.ws.lastOfType("pong"));
+  await send(muse.room, muse.ws, { type: "blob", device_id: TOKEN, data: "abc" });
+  check("normal: blob muse->phone", phone.ws.lastOfType("blob")?.data === "abc");
+  await send(phone.room, phone.ws, { type: "blob", device_id: TOKEN, data: "xyz" });
+  check("normal: blob phone->muse", muse.ws.lastOfType("blob")?.data === "xyz");
+  await tick();
+  check("normal: presença online após hello/ping", (await presence(env, WATCH)) === true);
+  // segundo muse vivo recusado (comportamento anterior preservado)
+  const muse2 = await connect(env, TOKEN);
+  await hello(muse2.room, muse2.ws, "muse");
+  check("normal: segundo muse recusado com erro",
+    muse2.ws.lastOfType("error")?.error === "muse already connected" &&
+    muse2.ws.closed?.[0] === 1008);
+  // muse stale despejado
+  muse.room.lastSeen.set("muse", Date.now() - 61_000);
+  const muse3 = await connect(env, TOKEN);
+  await hello(muse3.room, muse3.ws, "muse");
+  check("normal: muse stale despejado, novo entra",
+    !!muse3.ws.lastOfType("hello-ok") && muse.ws.closed?.[1] === "stale muse evicted");
+  // phone fecha limpo: presença offline
+  await phone.room.webSocketClose(phone.ws);
+  await tick();
+  check("normal: presença offline após close do phone",
+    (await presence(env, WATCH)) === false);
+  // blob sem par: peer-offline
+  const env2 = makeEnv();
+  const solo = await connect(env2, TOKEN);
+  await hello(solo.room, solo.ws, "muse");
+  await send(solo.room, solo.ws, { type: "blob", device_id: TOKEN, data: "a" });
+  check("normal: blob sem par responde peer-offline",
+    !!solo.ws.lastOfType("peer-offline"));
+}
+
+// ---------- F-06: presença não forjável de fora ----------
+{
+  const env = makeEnv();
+  const phone = await connect(env, TOKEN);
+  await hello(phone.room, phone.ws, "phone", { watch_id: WATCH });
+  await tick();
+  check("F-06: presença online legítima", (await presence(env, WATCH)) === true);
+  // A forja reproduzida na revisão: POST interno via device_id=watch:<id>
+  const forge = await worker.fetch(new Request(
+    "http://relay/internal/presence?device_id=watch:" + WATCH,
+    { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ online: false }) }), env);
+  check("F-06: POST /internal/presence externo = 404", forge.status === 404);
+  await tick();
+  check("F-06: presença intacta após forja offline",
+    (await presence(env, WATCH)) === true);
+  // Forja no outro sentido, com o header interno chutado
+  const forge2 = await worker.fetch(new Request(
+    "http://relay/internal/presence?device_id=watch:" + WATCH,
+    { method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "x-muse-bridge-internal": "presence-write" },
+      body: JSON.stringify({ online: false }) }), env);
+  check("F-06: forja com header chutado = 404", forge2.status === 404);
+  // Endereçar a sala watch direto, qualquer caminho
+  const direct = await worker.fetch(
+    new Request("http://relay/?device_id=watch:" + WATCH), env);
+  check("F-06: device_id=watch:* externo = 404", direct.status === 404);
+  // POST na rota de leitura
+  const post = await worker.fetch(new Request(
+    "http://relay/presence/" + WATCH,
+    { method: "POST", body: JSON.stringify({ online: false }) }), env);
+  check("F-06: POST /presence/<id> = 404", post.status === 404);
+  await tick();
+  check("F-06: presença segue online", (await presence(env, WATCH)) === true);
+  // Direto no DO sem header (tripwire): recusado
+  const watchRoom = env.rooms.get("watch:" + WATCH);
+  const noHeader = await watchRoom.fetch(new Request(
+    "http://internal/internal/presence",
+    { method: "POST", body: JSON.stringify({ online: false }) }));
+  check("F-06: escrita interna sem header = 404", noHeader.status === 404);
+  // E o caminho legítimo continua: ping renova, close derruba
+  await phone.room.webSocketClose(phone.ws);
+  await tick();
+  check("F-06: close legítimo derruba presença",
+    (await presence(env, WATCH)) === false);
+  const phone2 = await connect(env, TOKEN);
+  await hello(phone2.room, phone2.ws, "phone", { watch_id: WATCH });
+  await tick();
+  check("F-06: hello legítimo volta a online",
+    (await presence(env, WATCH)) === true);
+}
+
+// ---------- F-16: unicidade do phone, newest wins ----------
+{
+  const env = makeEnv();
+  const muse = await connect(env, TOKEN);
+  await hello(muse.room, muse.ws, "muse");
+  const p1 = await connect(env, TOKEN);
+  await hello(p1.room, p1.ws, "phone", { watch_id: WATCH });
+  await tick();
+  // Reconectar: novo phone hello com o antigo ainda "vivo" na sala
+  const p2 = await connect(env, TOKEN);
+  await hello(p2.room, p2.ws, "phone", { watch_id: WATCH });
+  check("F-16: novo phone entra sem esperar stale",
+    !!p2.ws.lastOfType("hello-ok") && !p2.ws.closed);
+  check("F-16: phone antigo despejado 1008 phone replaced",
+    p1.ws.closed?.[0] === 1008 && p1.ws.closed?.[1] === "phone replaced");
+  await tick();
+  check("F-16: presença online com o novo phone",
+    (await presence(env, WATCH)) === true);
+  // Blob do muse vai só para o phone atual
+  await send(muse.room, muse.ws, { type: "blob", device_id: TOKEN, data: "cmd" });
+  check("F-16: blob vai para o phone atual",
+    p2.ws.lastOfType("blob")?.data === "cmd" && !p1.ws.lastOfType("blob"));
+  // Socket despejado não retoma o papel por ping nem por blob
+  const pongsBefore = p1.ws.countOfType("pong");
+  await send(p1.room, p1.ws, { type: "ping" });
+  check("F-16: ping do despejado sem pong (superseded)",
+    p1.ws.countOfType("pong") === pongsBefore &&
+    p1.ws.closed?.[1] === "superseded");
+  await send(p1.room, p1.ws, { type: "blob", device_id: TOKEN, data: "fake" });
+  check("F-16: blob do despejado não é entregue",
+    muse.ws.lastOfType("blob")?.data !== "fake");
+  // Close tardio do despejado não derruba presença nem o papel
+  await p1.room.webSocketClose(p1.ws);
+  await tick();
+  check("F-16: close tardio do despejado não derruba presença",
+    (await presence(env, WATCH)) === true);
+  await send(p2.room, p2.ws, { type: "ping" });
+  check("F-16: phone atual segue com pong", !!p2.ws.lastOfType("pong"));
+  // Queda do atual + reconexão legítima
+  await p2.room.webSocketClose(p2.ws);
+  await tick();
+  check("F-16: queda do atual derruba presença",
+    (await presence(env, WATCH)) === false);
+  const p3 = await connect(env, TOKEN);
+  await hello(p3.room, p3.ws, "phone", { watch_id: WATCH });
+  await tick();
+  check("F-16: reconexão após queda funciona",
+    !!p3.ws.lastOfType("hello-ok") && (await presence(env, WATCH)) === true);
+}
+
+// ---------- F-08 Worker: tamanho e taxa ----------
+{
+  const env = makeEnv();
+  const phone = await connect(env, TOKEN);
+  await hello(phone.room, phone.ws, "phone", { watch_id: WATCH });
+  const muse = await connect(env, TOKEN);
+  await hello(muse.room, muse.ws, "muse");
+  // Maior frame legítimo (~933 KB: entrada de fila de 700 KB
+  // cifrada + base64) passa
+  const legit = "A".repeat(933_000);
+  await send(phone.room, phone.ws, { type: "blob", device_id: TOKEN, data: legit });
+  check("F-08: frame legítimo de ~933 KB entregue",
+    muse.ws.lastOfType("blob")?.data === legit && !phone.ws.closed);
+  // Acima de 1 MiB: fecha 1008, não entrega, par avisado
+  const huge = "B".repeat(1_100_000);
+  await send(phone.room, phone.ws, { type: "blob", device_id: TOKEN, data: huge });
+  check("F-08: frame > 1 MiB fecha 1008 frame too large",
+    phone.ws.closed?.[0] === 1008 && phone.ws.closed?.[1] === "frame too large");
+  check("F-08: frame gigante não entregue",
+    muse.ws.lastOfType("blob")?.data !== huge);
+  // Contrato atual preservado: phone que cai não empurra
+  // peer-offline para o muse (ele descobre no próximo blob);
+  // empurrar quebraria a espera do cliente durante um Reconectar.
+  await send(muse.room, muse.ws, { type: "blob", device_id: TOKEN, data: "cmd" });
+  check("F-08: muse descobre peer-offline no próximo blob",
+    !!muse.ws.lastOfType("peer-offline"));
+  await tick();
+  check("F-08: presença offline após corte do phone",
+    (await presence(env, WATCH)) === false);
+  // Blob malformado (data não-string)
+  const env2 = makeEnv();
+  const m2 = await connect(env2, TOKEN);
+  await hello(m2.room, m2.ws, "muse");
+  await send(m2.room, m2.ws, { type: "blob", device_id: TOKEN, data: 12345 });
+  check("F-08: blob com data não-string fecha bad blob",
+    m2.ws.closed?.[1] === "bad blob");
+  // Taxa: rajada muito acima do teto fecha o socket; uso normal não
+  const env3 = makeEnv();
+  const p3 = await connect(env3, TOKEN);
+  await hello(p3.room, p3.ws, "phone", { watch_id: WATCH });
+  for (let i = 0; i < 100; i++) await send(p3.room, p3.ws, { type: "ping" });
+  check("F-08: 100 pings em rajada não cortam (burst legítimo)",
+    !p3.ws.closed && p3.ws.countOfType("pong") === 100);
+  for (let i = 0; i < 400 && !p3.ws.closed; i++) {
+    await send(p3.room, p3.ws, { type: "ping" });
+  }
+  check("F-08: inundação fecha 1008 rate limit",
+    p3.ws.closed?.[0] === 1008 && p3.ws.closed?.[1] === "rate limit",
+    "pongs=" + p3.ws.countOfType("pong"));
+}
+
+console.log(`\nRESULTADO: ${failed === 0 ? "PASS" : "FAIL"} (${passed}/${passed + failed} checks)`);
+process.exit(failed === 0 ? 0 : 1);
