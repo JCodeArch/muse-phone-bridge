@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Muse-side relay test client. Token comes from stdin (never stored).
-Usage: echo TOKEN | python3 muse_relay_test.py list /storage/emulated/0
+Usage: printf %s "$CHAVE" | python3 muse_relay_test.py list /storage/emulated/0
 Commands travel E2E-encrypted (protocol v2, see muse_relay_e2e.py).
 """
 import json, sys, time

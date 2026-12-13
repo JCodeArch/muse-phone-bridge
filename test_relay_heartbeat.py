@@ -395,7 +395,7 @@ class FakePhone:
 
     def __init__(self, worker, token):
         self.token = token
-        self.e2e = E2EChannel()
+        self.e2e = E2EChannel("phone")
         self.send_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.ws = websocket.create_connection(worker.url(token),

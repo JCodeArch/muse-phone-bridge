@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Ask the phone (over the relay) to upload a file straight to Drive.
-Usage: echo TOKEN | python3 muse_relay_upload.py <phone_path> <drive_folder_id>
+Usage: printf %s "$CHAVE" | python3 muse_relay_upload.py <phone_path> <drive_folder_id>
 Prints upload-start/progress/done/error lines; exits 0 on upload-done.
 Commands travel E2E-encrypted (protocol v2, see muse_relay_e2e.py).
 """

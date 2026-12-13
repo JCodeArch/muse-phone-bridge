@@ -83,12 +83,19 @@ def sent_key_exchanges(fake_ws):
 
 
 def ke_hmac_valid(ke_obj):
-    """Confere o HMAC da troca de chaves sem tocar no canal."""
+    """Confere os HMACs da troca v3 sem tocar no canal: o hmac_v3
+    (papel+pub+nonce+versões) e o campo hmac legado que a build
+    #194 conferiria."""
     try:
         pub = b64d(ke_obj["pub"])
-        expect = hmac_mod.new(auth_key(TOKEN), pub,
+        legacy = hmac_mod.new(auth_key(TOKEN), pub,
                               hashlib.sha256).digest()
-        return hmac_mod.compare_digest(expect, b64d(ke_obj["hmac"]))
+        expect_v3 = E2EChannel._key_exchange_mac(
+            auth_key(TOKEN), ke_obj["role"], pub,
+            b64d(ke_obj["nonce"]), "3,2")
+        return (hmac_mod.compare_digest(legacy, b64d(ke_obj["hmac"]))
+                and hmac_mod.compare_digest(
+                    expect_v3, b64d(ke_obj["hmac_v3"])))
     except Exception:
         return False
 
@@ -108,7 +115,7 @@ def main():
     muse_ke = muse.e2e.key_exchange_message(auth_key(TOKEN), "muse")
 
     # --- Caso 1: handshake inicial normal + mensagem cifrada. ---
-    phone = E2EChannel()
+    phone = E2EChannel("phone")
     if not phone.complete_key_exchange(muse_ke, auth_key(TOKEN)):
         print("FAIL 1. telefone não completou o handshake inicial")
         return 1
@@ -134,7 +141,7 @@ def main():
 
     # --- Caso 2: o telefone reconecta (novo par de chaves) no meio. ---
     old_phone = phone
-    phone = E2EChannel()
+    phone = E2EChannel("phone")
     if not phone.complete_key_exchange(muse_ke, auth_key(TOKEN)):
         print("FAIL 2. telefone não completou o re-handshake")
         return 1
@@ -169,10 +176,11 @@ def main():
                 "válido chega",
                 got == {"cmd": "fresh", "n": 3}, "recebido=%r" % (got,))
 
-    # --- Caso 4: troca de chaves com HMAC inválido continua recusada. ---
-    ke_frame = json.loads(phone_key_exchange_frame(E2EChannel()))
+    # --- Caso 4: troca v3 com hmac_v3 inválido continua recusada
+    # (sem cair para o hmac legado dentro da mesma mensagem). ---
+    ke_frame = json.loads(phone_key_exchange_frame(E2EChannel("phone")))
     raw = json.loads(b64d(ke_frame["data"]))
-    raw["hmac"] = b64e(b"\x00" * 32)
+    raw["hmac_v3"] = b64e(b"\x00" * 32)
     fake.incoming.append(blob_frame(json.dumps(raw).encode()))
     try:
         with redirect_stdout(io.StringIO()):
@@ -181,7 +189,7 @@ def main():
                     False, "não levantou erro")
     except RuntimeError as e:
         ok &= check("4. HMAC inválido na troca de chaves é recusado",
-                    "HMAC verification" in str(e), str(e))
+                    "recusada (hmac)" in str(e), str(e))
 
     print("RESULTADO:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

@@ -2,6 +2,61 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Notificações e reconexão (defeitos do aparelho, 2026-12-13)
+
+> Sobre a Fase B, mesma build futura. (1) Nenhuma notificação
+> tinha `contentIntent`: tocar na fixa não abria o app. A base
+> `museNotification()` agora abre a MainActivity
+> (NEW_TASK|CLEAR_TOP, IMMUTABLE) — vale para fixa, conexão,
+> upload e assistência (texto corrigido: PARAR é o botão).
+> Aviso de upload ganhou ID próprio (3): usava o 2 da
+> persistente e um substituía o outro. (2) Pós-modo-avião a
+> reconexão esperava watchdog (até ~75–100 s) + backoff (até
+> 30 s), a tela dizia "Conectado" no intervalo, e o Reconectar
+> manual (stop+start) podia cair na instância viva e não fazer
+> nada com o socket half-open constando conectado. Agora:
+> callback da rede padrão derruba os fatos ao perder a rede e
+> força socket novo ao voltar/mudar; Reconectar e revogação
+> usam `ACTION_RECONNECT`/`connect(force = true)` na mesma
+> instância (fila atravessa, token novo limpa com registro).
+> (3) Aviso "o Muse conectou" vai para canal próprio de
+> importância alta ("Avisos do Muse"); permissão de
+> notificações negada aparece na tela inicial junto do detalhe,
+> sem insistência. Prova: `test_notifications_reconnect.py`
+> 17/17 + regressões 81/81, 53/53, 5/5. Kotlin não compilou na
+> VM; aparelho decide (checklist §13).
+
+## [Unreleased] — Segurança Fase B: app + cliente (F-03…F-17, P2-5) (2026-12-13)
+
+> Implementado na working tree sobre a Fase A; **a build só sobe
+> depois da #194 instalada e provada no aparelho**. Protocolo v3
+> (F-03/F-04/F-13): época com frescor (replay de troca capturada
+> recusado, retry da época vigente é no-op), chaves/AAD/HMAC por
+> direção e papel, HKDF com transcript, nonce GCM determinístico,
+> zeramento de chaves; legado v2 explícito na transição com a
+> #194 nos dois sentidos (sem flag day; direção de entrada da
+> #194 segue furada até atualizar — resíduo declarado).
+> Transferências: `send` em fluxo com prazos de ack/total (F-09),
+> expiração/revogação interrompem send/upload com registro
+> (F-10), auditoria HMAC com âncora e comandos de arquivo sem
+> caminho completo (F-07), inundação agregada com contador
+> persistido e visível no snapshot (F-08), blocklist
+> `Android/data`/`Android/obb` e abertura canonicalizada (F-12),
+> Drive com destino validado, Wi-Fi durante o upload e revogação
+> ao desconectar (F-14). UI/token: alcance real dito honestamente
+> sem restringir às pastas escolhidas (F-05, decisão do dono),
+> clipboard sensível e QR oculto por padrão (F-11), watch_id
+> oculto/cifrado com migração e rotação (F-15), código morto
+> removido (`BridgeService`, `server/`, `BridgeCommand`,
+> `FileListing`, helpers) (F-17), organização por gênero
+> generalizada com plano + aprovação obrigatória (P2-5),
+> instruções do app v8. F-02 (token no Worker) fica para a Fase C.
+> Provas sem celular reproduzidas: `test_f03_f04_protocol.py`
+> 53/53, `test_f07_f14_transfers_audit_guards.py` 70/70,
+> `test_f05_f17_organize.py` 47/47, regressões 81/81, 53/53,
+> 21/21, 11/11, 5/5 e Worker 40/40. Kotlin não compilou na VM;
+> CI + aparelho decidem (checklist §13).
+
 ## [Unreleased] — Segurança Fase A: Worker (F-06, F-16, F-08 parcial) (2026-12-13)
 
 > Só `cloudflare-worker/src/index.js`; app #194 e clientes Python

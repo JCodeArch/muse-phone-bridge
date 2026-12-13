@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Batch-upload files from the phone straight to a Drive folder.
-Usage: echo TOKEN | python3 muse_relay_batch_upload.py <files.json> <drive_folder_id>
+Usage: printf %s "$CHAVE" | python3 muse_relay_batch_upload.py <files.json> <drive_folder_id>
 files.json: [{"phone_path": "...", "name": "..."}]
 Sends upload_to_drive for each file, waits for upload-done/error,
 retries once on failure, reconnects if the relay drops and keeps

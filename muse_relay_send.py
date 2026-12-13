@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Receive a file from the phone over the relay (send command).
-Usage: echo TOKEN | python3 muse_relay_send.py <phone_path> <local_out>
+Usage: printf %s "$CHAVE" | python3 muse_relay_send.py <phone_path> <local_out>
 Prints progress lines; exits 0 when the file is complete and size matches.
 Commands travel E2E-encrypted (protocol v2, see muse_relay_e2e.py).
 """

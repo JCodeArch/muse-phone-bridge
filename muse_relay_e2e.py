@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end encryption for the Muse Bridge relay (protocol v2, Fase 0).
+"""End-to-end encryption for the Muse Bridge relay (protocol v3).
 
 Every command/result between Muse and the phone is encrypted, so the
 relay (Cloudflare Workers) only ever sees opaque blobs. The design
@@ -10,25 +10,62 @@ actually exists (token pasted in chat, not QR):
   AUTHENTICATION root, never the encryption key: the relay sees the
   token in the WSS URL, so anything derived from it alone would be
   readable by the relay.
-- Each connection generates a fresh ephemeral EC P-256 keypair on both
-  sides. The public keys are exchanged in plaintext blobs, each with
-  an HMAC-SHA256 computed with a key derived from the token
-  (authKey), so a peer that does not hold the token cannot inject a
-  key. Both sides then derive the same shared secret with ECDH and
-  derive the session keys from it (the relay sees the public keys
-  but cannot compute the shared secret).
-- Session keys: encKey = SHA-256("muse-bridge-enc-v1" || secret),
-  macKey = SHA-256("muse-bridge-mac-v1" || secret).
-- Envelope: nonce (12 random bytes) || AES-256-GCM(encKey, nonce,
-  outer, aad="muse-bridge-e2e-v1"). The outer JSON is
-  {"v": 2, "seq": N, "hmac": "...", "msg": "<inner JSON string>"},
-  with hmac = HMAC-SHA256(macKey, seq_be8 || msg_bytes). The HMAC
-  authenticates the peer per message; the GCM tag authenticates the
-  ciphertext. Anti-replay: each direction keeps a monotonic seq and
-  rejects seq <= last seen (verified AFTER the HMAC, so a forged seq
-  cannot lock the counter). Counters reset on every (re-)handshake,
-  because the keys are fresh each time.
+- Each connection generates a fresh ephemeral EC P-256 keypair AND a
+  fresh 32-byte epoch nonce on both sides. The key-exchange message
+  (v3) carries role, public key, epoch nonce and the supported
+  versions [3, 2], authenticated by hmac_v3 (key derived from the
+  token-derived authKey with its own domain). It ALSO carries the
+  legacy field hmac = HMAC(authKey, pub), which is the only field a
+  v2 peer (app build #194 / old scripts) checks — that is the whole
+  transition mechanism, see "Compatibilidade" below.
+- F-03 (replay por re-handshake): accepting a key-exchange NEVER
+  resets the counters with the same keys. Each channel remembers the
+  fingerprint of every peer epoch it accepted in its lifetime:
+  re-sending the CURRENT epoch (legitimate retry, P1-3) is an
+  idempotent no-op that changes no key and no counter; re-sending an
+  OLD epoch is refused. A new epoch must bring a new public key or a
+  new epoch nonce, which changes the HKDF transcript and therefore
+  every session key, so envelopes from old epochs never decrypt
+  again. Counters only reset together with genuinely new keys.
+- F-04 (direção/papel): session keys, GCM AAD, envelope HMAC and the
+  key-exchange HMAC are all bound to direction/role
+  (phone-to-muse != muse-to-phone). The peer role is checked, our
+  own public key reflected back is refused, and an envelope we sent
+  reflected back at us is refused by hash (this last check also
+  protects legacy v2 sessions, where the keys are shared).
+- F-13 (higiene): HKDF-SHA256 with the transcript (both public keys,
+  both roles, both epoch nonces) as salt and in every info string,
+  instead of a one-hash KDF; deterministic GCM nonce derived from a
+  per-direction nonce base XOR the seq counter (unique per key by
+  construction, no RNG reuse risk), with a hard per-epoch message
+  cap; session keys live in bytearrays and are zeroed when the epoch
+  changes or the channel closes; reconnecting a RelayConnection
+  rotates the ephemeral keypair and epoch nonce instead of reusing
+  them.
+- Envelope v3: seq_be8 || AES-256-GCM(encKey_dir, nonce_dir(seq),
+  outer, aad="muse-bridge-e2e-v3:<dir>"). The outer JSON is
+  {"v": 3, "seq": N, "hmac": "...", "msg": "<inner JSON string>"},
+  with the HMAC over a framed (domain, direction, seq, msg) input.
+  Anti-replay: monotonic seq per direction, rejects seq <= last
+  seen, HMAC verified BEFORE the seq check so a forged seq cannot
+  lock the counter.
 - Blob size limit: 1 MB decoded (V-J). Larger blobs are dropped.
+
+Compatibilidade (transição da build #194, ADR-05): a v2 peer only
+reads pub/hmac from the key-exchange and ignores the extra v3 fields
+(verified in the #194 CryptoChannel.kt / old muse_relay_e2e.py), so
+the dual-HMAC message above lets all four combinations converge:
+novo x novo negotiates v3; novo x #194 and #194 x novo negotiate
+legacy v2 explicitly (logged, never silent, never plaintext); #194 x
+atual stays v2. Downgrade rules: a v3 message whose hmac_v3 fails is
+refused outright (no fallback inside the message), and once a peer
+has announced v3 in this channel, a later v2 key-exchange from it is
+refused. The residual risk is a legacy peer's inbound direction,
+which only the app update fixes, and an attacker stripping the v3
+fields from the very first exchange of a fresh channel, which lands
+in legacy mode but still faces the unilateral F-03/F-04 mitigations
+above (epoch fingerprints, role/own-key checks, sent-envelope
+hashes) on the new side. There is no plaintext fallback anywhere.
 
 This module is the Muse-side mirror of CryptoChannel.kt (same
 constants, same byte layouts). Both sides must stay in sync.
@@ -45,6 +82,7 @@ old and new clients both work against the current Worker (no flag
 day).
 """
 import base64
+import functools
 import hashlib
 import hmac as hmac_mod
 import json
@@ -59,9 +97,34 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
+LEGACY_PROTOCOL_VERSION = 2
+# AAD do envelope legado v2 (só para falar com a build #194/scripts
+# antigos na transição). O v3 usa AAD por direção, ver _aad().
 AAD = b"muse-bridge-e2e-v1"
 MAX_BLOB_BYTES = 1_048_576
+# Tetos por época (F-13): o nonce GCM determinístico é único enquanto
+# o seq não repete sob a mesma chave; o teto fica muito abaixo do
+# limite de invocações do GCM determinístico (2^32) e do seq de 64
+# bits. Atingir o teto exige época nova (re-handshake com par/nonce
+# novos ou reconexão) — falhar fechado, nunca reusar nonce/seq.
+MAX_MESSAGES_PER_EPOCH = 2 ** 31 - 1
+# Memória de épocas aceitas e de envelopes enviados (F-03/F-04):
+# só quem tem o token cria época nova, então o crescimento é o ritmo
+# legítimo de reconexão do par; os tetos são fail-closed (recusar
+# época nova / envio) em vez de esquecer uma época antiga, porque
+# esquecer reabriria o replay dela sob o mesmo par efêmero local.
+MAX_SEEN_EPOCHS = 100_000
+MAX_SENT_ENVELOPE_HASHES = 262_144
+EPOCH_NONCE_BYTES = 32
+# Prefixo canônico SPKI (DER) de uma chave pública EC P-256:
+# SEQUENCE { SEQUENCE { OID ecPublicKey, OID prime256v1 },
+# BIT STRING 0x04 || X(32) || Y(32) } = 91 bytes. Exigir a forma
+# canônica fecha o bypass de re-codificar o mesmo ponto de outro
+# jeito para fugir do fingerprint de época já vista.
+_P256_SPKI_PREFIX = bytes.fromhex(
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+_P256_SPKI_BYTES = 91
 RELAY_URL = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id={token}"
 
 # Heartbeat/falha rápida (P0-3). O Worker despeja um socket muse
@@ -103,85 +166,460 @@ def auth_key(token: str) -> bytes:
 
 
 def derive_session_keys(shared_secret: bytes):
+    """Chaves do protocolo legado v2 (build #194): uma encKey e uma
+    macKey compartilhadas pelos dois sentidos — é justamente a falta
+    de separação de direção do F-04, mantida só para a transição."""
     return (_kdf(b"muse-bridge-enc-v1", shared_secret),
             _kdf(b"muse-bridge-mac-v1", shared_secret))
 
 
-class E2EChannel:
-    """One side of the encrypted channel (fresh ephemeral keypair)."""
+def _frame(*fields: bytes) -> bytes:
+    """Enquadramento sem ambiguidade: cada campo vai como
+    comprimento u32 big-endian + bytes. Sem isso, concatenar campos
+    de tamanho variável permitiria colisões de fronteira entre
+    transcript/HMACs diferentes."""
+    out = bytearray()
+    for field in fields:
+        out += struct.pack(">I", len(field))
+        out += field
+    return bytes(out)
 
-    def __init__(self):
+
+def _hkdf_sha256(ikm: bytes, salt: bytes, info: bytes,
+                 length: int) -> bytearray:
+    """HKDF-SHA256 (RFC 5869) manual, espelho fiel do CryptoChannel.kt
+    (o Android não expõe HKDF em todas as APIs suportadas). Devolve
+    bytearray para o chamador poder zerar o material derivado."""
+    if not salt:
+        salt = b"\x00" * 32
+    prk = bytearray(hmac_mod.new(salt, ikm, hashlib.sha256).digest())
+    try:
+        out = bytearray()
+        block = b""
+        counter = 1
+        while len(out) < length:
+            block = hmac_mod.new(
+                bytes(prk), block + info + bytes([counter]),
+                hashlib.sha256).digest()
+            out += block
+            counter += 1
+        return out[:length]
+    finally:
+        _zero(prk)
+
+
+def _zero(buf) -> None:
+    if isinstance(buf, bytearray):
+        for i in range(len(buf)):
+            buf[i] = 0
+
+
+def _direction(sender_role: str) -> bytes:
+    return (b"phone-to-muse" if sender_role == "phone"
+            else b"muse-to-phone")
+
+
+def _aad(sender_role: str) -> bytes:
+    return b"muse-bridge-e2e-v3:" + _direction(sender_role)
+
+
+def _is_canonical_p256_pub(pub: bytes) -> bool:
+    return (len(pub) == _P256_SPKI_BYTES
+            and pub[:len(_P256_SPKI_PREFIX)] == _P256_SPKI_PREFIX)
+
+
+def _synchronized(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
+class E2EChannel:
+    """One side of the encrypted channel (fresh ephemeral keypair and
+    epoch nonce). `role` is OUR role ("muse" for the scripts,
+    "phone" for the app mirror in tests); the peer must announce the
+    opposite role, which is what makes reflection detectable."""
+
+    def __init__(self, role: str = "muse"):
+        if role not in ("muse", "phone"):
+            raise ValueError("role deve ser 'muse' ou 'phone'")
+        # Espelho do @Synchronized do CryptoChannel.kt: complete/
+        # encrypt/decrypt/close nunca intercalam no meio de uma época.
+        self._lock = threading.RLock()
+        self.role = role
+        self.peer_role = "phone" if role == "muse" else "muse"
+        # Pin anti-downgrade: uma vez que o par anunciou v3 neste
+        # objeto, troca v2 dele é recusada (inclusive após reconectar
+        # o mesmo RelayConnection, que preserva este flag ao rotar).
+        self.peer_announced_v3 = False
+        self._new_epoch_identity()
+        self._clear_session()
+
+    # -- identidade da época local ------------------------------------
+
+    def _new_epoch_identity(self):
         self._priv = ec.generate_private_key(ec.SECP256R1())
-        self._enc_key = None
-        self._mac_key = None
+        self._epoch_nonce = os.urandom(EPOCH_NONCE_BYTES)
+        self._seen_epochs = set()
+        self._current_epoch = None
+        self._discarded = False
+
+    def _clear_session(self):
+        for attr in ("_out_enc_key", "_in_enc_key", "_out_mac_key",
+                     "_in_mac_key", "_out_nonce_base",
+                     "_in_nonce_base"):
+            _zero(getattr(self, attr, None))
+            setattr(self, attr, None)
+        self._sent_envelope_hashes = set()
         self._out_seq = 0
         self._last_in_seq = 0
         self.ready = False
+        # 0 = ainda não negociado; 2 = legado (#194); 3 = atual.
+        self.negotiated_version = 0
+        self.last_reject_reason = None
+        self.last_complete_was_duplicate = False
+
+    @_synchronized
+    def reset_for_new_connection(self):
+        """Reconectar NESTE objeto: par efêmero e nonce de época
+        novos, chaves antigas zeradas, memória de épocas limpa (as
+        chaves mudam com o par novo, então época antiga do par não
+        decifra mais nada). O pin anti-downgrade é preservado de
+        propósito. Antes (F-13) o par era reusado entre conexões, e
+        uma troca capturada voltava a valer na conexão seguinte."""
+        self._clear_session()
+        # A chave privada antiga não é zerável pela API da
+        # cryptography; soltar a referência é o que dá para fazer.
+        self._new_epoch_identity()
+
+    @_synchronized
+    def close(self):
+        """Descarta a sessão: zera as chaves e recusa uso até um
+        reset_for_new_connection(). Idempotente."""
+        self._clear_session()
+        self._discarded = True
 
     def public_bytes(self) -> bytes:
         return self._priv.public_key().public_bytes(
             serialization.Encoding.DER,
             serialization.PublicFormat.SubjectPublicKeyInfo)
 
-    def key_exchange_message(self, auth: bytes, role: str) -> dict:
-        pub = self.public_bytes()
-        mac = hmac_mod.new(auth, pub, hashlib.sha256).digest()
-        return {"v": PROTOCOL_VERSION, "type": "key-exchange", "role": role,
-                "pub": b64e(pub), "hmac": b64e(mac)}
+    # -- troca de chaves ------------------------------------------------
 
+    @_synchronized
+    def key_exchange_message(self, auth: bytes, role: str = None) -> dict:
+        """Mensagem de troca v3 com HMAC duplo (ver docstring do
+        módulo): hmac_v3 autentica papel+pub+nonce+versões para o par
+        novo; o campo hmac legado é o que a build #194 confere, e os
+        campos extras são ignorados por ela."""
+        if role is not None and role != self.role:
+            raise ValueError(
+                "role %r não é o papel deste canal (%r)"
+                % (role, self.role))
+        if self._discarded:
+            raise RuntimeError("canal E2E descartado (close)")
+        pub = self.public_bytes()
+        legacy_mac = hmac_mod.new(auth, pub, hashlib.sha256).digest()
+        mac_v3 = self._key_exchange_mac(auth, self.role, pub,
+                                        self._epoch_nonce, "3,2")
+        return {"v": PROTOCOL_VERSION, "type": "key-exchange",
+                "role": self.role, "pub": b64e(pub),
+                "nonce": b64e(self._epoch_nonce), "versions": [3, 2],
+                "hmac": b64e(legacy_mac), "hmac_v3": b64e(mac_v3)}
+
+    @staticmethod
+    def _key_exchange_mac(auth: bytes, role: str, pub: bytes,
+                          nonce: bytes, versions: str) -> bytes:
+        # Chave própria para a troca v3, derivada da authKey com
+        # domínio separado: a authKey também deriva a chave de sessão
+        # da assistência, e os usos não podem se confundir. O token
+        # continua sendo só raiz de autenticação, nunca chave de
+        # cifra, e nunca é registrado.
+        key = hmac_mod.new(
+            auth, b"muse-bridge-key-exchange-auth-v3",
+            hashlib.sha256).digest()
+        return hmac_mod.new(
+            key,
+            _frame(b"muse-bridge-key-exchange-v3", role.encode(), pub,
+                   nonce, versions.encode()),
+            hashlib.sha256).digest()
+
+    def _reject(self, reason: str) -> bool:
+        self.last_reject_reason = reason
+        self.last_complete_was_duplicate = False
+        return False
+
+    @_synchronized
     def complete_key_exchange(self, obj: dict, auth: bytes) -> bool:
-        """Verify the peer's public key (HMAC with the token-derived
-        key) and derive the session keys. Counters reset: new keys
-        mean a new epoch, so old seq values must not apply."""
+        """Verifica a troca do par e deriva as chaves da época.
+
+        Retorna True em dois casos: época nova aceita (chaves novas,
+        contadores zerados JUNTO com as chaves) ou reenvio da época
+        atual (retry legítimo: no-op idempotente, nada muda). Época
+        antiga já vista, papel errado, a nossa própria chave
+        refletida, HMAC inválido ou downgrade v2 após anúncio v3
+        retornam False sem tocar na sessão vigente."""
         try:
-            pub = b64d(obj["pub"])
+            return self._complete_key_exchange(obj, auth)
+        except Exception:
+            return self._reject("malformed")
+
+    def _complete_key_exchange(self, obj, auth) -> bool:
+        if self._discarded or not isinstance(obj, dict):
+            return self._reject("malformed")
+        if obj.get("type") != "key-exchange":
+            return self._reject("malformed")
+        version = obj.get("v")
+        if type(version) is not int or version not in (
+                LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION):
+            return self._reject("version")
+        # Papel conferido sempre (F-04): no legado o HMAC não cobre o
+        # papel, mas recusar papel errado e a nossa própria chave
+        # fecha a reflexão da troca mesmo na sessão v2.
+        if obj.get("role") != self.peer_role:
+            return self._reject("role")
+        pub = b64d(obj["pub"])
+        if not _is_canonical_p256_pub(pub):
+            return self._reject("pub")
+        if pub == self.public_bytes():
+            return self._reject("reflection")
+
+        if version == PROTOCOL_VERSION:
+            nonce = b64d(obj["nonce"])
+            versions = obj["versions"]
+            if len(nonce) != EPOCH_NONCE_BYTES:
+                return self._reject("nonce")
+            if (not isinstance(versions, list) or not versions
+                    or any(type(v) is not int for v in versions)
+                    or 3 not in versions or max(versions) > 3
+                    or len(set(versions)) != len(versions)):
+                return self._reject("versions")
+            expect = self._key_exchange_mac(
+                auth, self.peer_role, pub, nonce,
+                ",".join(str(v) for v in versions))
+            # hmac_v3 inválido recusa a mensagem inteira: nada de
+            # cair para o hmac legado dentro da mesma mensagem.
+            if not hmac_mod.compare_digest(expect,
+                                           b64d(obj["hmac_v3"])):
+                return self._reject("hmac")
+            # Anúncio v3 autenticado: daqui em diante, troca v2
+            # deste par é downgrade e é recusada.
+            self.peer_announced_v3 = True
+            fingerprint = hashlib.sha256(_frame(
+                b"muse-bridge-epoch-v3", self.peer_role.encode(), pub,
+                nonce)).digest()[:16]
+        else:
+            # Legado v2: campos v3 presentes numa mensagem v2 são
+            # ambiguidade, não compatibilidade — recusar.
+            if "nonce" in obj or "hmac_v3" in obj:
+                return self._reject("malformed")
+            if self.peer_announced_v3 or \
+                    self.negotiated_version == PROTOCOL_VERSION:
+                return self._reject("downgrade")
             expect = hmac_mod.new(auth, pub, hashlib.sha256).digest()
             if not hmac_mod.compare_digest(expect, b64d(obj["hmac"])):
-                return False
-            peer = serialization.load_der_public_key(pub)
-            shared = self._priv.exchange(ec.ECDH(), peer)
-            self._enc_key, self._mac_key = derive_session_keys(shared)
-            self._out_seq = 0
-            self._last_in_seq = 0
-            self.ready = True
-            return True
-        except Exception:
-            return False
+                return self._reject("hmac")
+            nonce = None
+            fingerprint = hashlib.sha256(_frame(
+                b"muse-bridge-epoch-v2", self.peer_role.encode(),
+                pub)).digest()[:16]
 
+        if fingerprint == self._current_epoch:
+            # Retry da época atual (P1-3): convergir sem zerar
+            # contador nem trocar chave — é aqui que o F-03 morria
+            # antes, quando o reenvio resetava o anti-replay.
+            self.last_reject_reason = None
+            self.last_complete_was_duplicate = True
+            return True
+        if fingerprint in self._seen_epochs:
+            return self._reject("replay_epoch")
+        if len(self._seen_epochs) >= MAX_SEEN_EPOCHS:
+            return self._reject("epoch_limit")
+
+        peer = serialization.load_der_public_key(pub)
+        shared = self._priv.exchange(ec.ECDH(), peer)
+        if len(shared) != 32 or not any(shared):
+            return self._reject("pub")
+        try:
+            if version == PROTOCOL_VERSION:
+                keys = self._derive_v3_keys(shared, pub, nonce)
+            else:
+                enc, mac = derive_session_keys(shared)
+                keys = (bytearray(enc), bytearray(enc),
+                        bytearray(mac), bytearray(mac), None, None)
+        finally:
+            del shared
+
+        # Época nova: zera as chaves antigas antes de instalar as
+        # novas e só então zera os contadores.
+        self._clear_session()
+        (self._out_enc_key, self._in_enc_key, self._out_mac_key,
+         self._in_mac_key, self._out_nonce_base,
+         self._in_nonce_base) = keys
+        self._seen_epochs.add(fingerprint)
+        self._current_epoch = fingerprint
+        self.negotiated_version = version
+        if version == PROTOCOL_VERSION:
+            self.peer_announced_v3 = True
+        self.ready = True
+        self.last_reject_reason = None
+        self.last_complete_was_duplicate = False
+        return True
+
+    def _derive_v3_keys(self, shared: bytes, peer_pub: bytes,
+                        peer_nonce: bytes):
+        """HKDF-SHA256 com transcript: papéis, chaves públicas e
+        nonces de época dos dois lados, sempre na ordem
+        phone-depois-muse para os dois lados derivarem igual."""
+        if self.role == "phone":
+            phone_pub, phone_nonce = self.public_bytes(), \
+                self._epoch_nonce
+            muse_pub, muse_nonce = peer_pub, peer_nonce
+        else:
+            phone_pub, phone_nonce = peer_pub, peer_nonce
+            muse_pub, muse_nonce = self.public_bytes(), \
+                self._epoch_nonce
+        transcript = _frame(
+            b"muse-bridge-transcript-v3", b"phone", phone_pub,
+            phone_nonce, b"muse", muse_pub, muse_nonce)
+        transcript_hash = hashlib.sha256(transcript).digest()
+
+        def expand(label: bytes, length: int) -> bytearray:
+            return _hkdf_sha256(
+                shared, transcript_hash,
+                _frame(b"muse-bridge-e2e-v3", label, transcript_hash),
+                length)
+
+        out_dir = _direction(self.role)
+        in_dir = _direction(self.peer_role)
+        return (expand(b"enc:" + out_dir, 32),
+                expand(b"enc:" + in_dir, 32),
+                expand(b"mac:" + out_dir, 32),
+                expand(b"mac:" + in_dir, 32),
+                expand(b"nonce:" + out_dir, 12),
+                expand(b"nonce:" + in_dir, 12))
+
+    # -- envelope ---------------------------------------------------------
+
+    def _nonce_for(self, base: bytearray, seq: int) -> bytes:
+        # Nonce determinístico: base da direção XOR seq nos últimos
+        # 8 bytes. Único por (chave, seq); o seq nunca repete numa
+        # época e as chaves nunca repetem entre épocas.
+        nonce = bytearray(base)
+        seq_bytes = struct.pack(">Q", seq)
+        for i in range(8):
+            nonce[4 + i] ^= seq_bytes[i]
+        return bytes(nonce)
+
+    def _envelope_mac(self, mac_key, sender_role: str, seq: int,
+                      msg: bytes) -> bytes:
+        return hmac_mod.new(
+            bytes(mac_key),
+            _frame(b"muse-bridge-envelope-v3",
+                   _direction(sender_role), struct.pack(">Q", seq),
+                   msg),
+            hashlib.sha256).digest()
+
+    @_synchronized
     def encrypt(self, plaintext: str) -> bytes:
         if not self.ready:
             raise RuntimeError("E2E channel not ready")
+        if self._out_seq >= MAX_MESSAGES_PER_EPOCH:
+            raise RuntimeError(
+                "época E2E esgotada (teto de mensagens); "
+                "reconecte para uma época nova")
+        if len(self._sent_envelope_hashes) >= \
+                MAX_SENT_ENVELOPE_HASHES:
+            raise RuntimeError(
+                "época E2E esgotada (teto de envelopes); "
+                "reconecte para uma época nova")
         self._out_seq += 1
+        seq = self._out_seq
         msg = plaintext.encode()
-        mac = hmac_mod.new(self._mac_key,
-                           struct.pack(">Q", self._out_seq) + msg,
-                           hashlib.sha256).digest()
-        outer = json.dumps({"v": PROTOCOL_VERSION, "seq": self._out_seq,
-                            "hmac": b64e(mac), "msg": plaintext},
-                           separators=(",", ":")).encode()
-        nonce = os.urandom(12)
-        return nonce + AESGCM(self._enc_key).encrypt(nonce, outer, AAD)
+        if self.negotiated_version == PROTOCOL_VERSION:
+            mac = self._envelope_mac(self._out_mac_key, self.role,
+                                     seq, msg)
+            outer = json.dumps(
+                {"v": PROTOCOL_VERSION, "seq": seq,
+                 "hmac": b64e(mac), "msg": plaintext},
+                separators=(",", ":")).encode()
+            nonce = self._nonce_for(self._out_nonce_base, seq)
+            envelope = struct.pack(">Q", seq) + AESGCM(
+                bytes(self._out_enc_key)).encrypt(
+                    nonce, outer, _aad(self.role))
+        else:
+            # Legado v2, byte a byte como a build #194 espera.
+            mac = hmac_mod.new(
+                bytes(self._out_mac_key),
+                struct.pack(">Q", seq) + msg, hashlib.sha256).digest()
+            outer = json.dumps(
+                {"v": LEGACY_PROTOCOL_VERSION, "seq": seq,
+                 "hmac": b64e(mac), "msg": plaintext},
+                separators=(",", ":")).encode()
+            nonce = os.urandom(12)
+            envelope = nonce + AESGCM(
+                bytes(self._out_enc_key)).encrypt(nonce, outer, AAD)
+        self._sent_envelope_hashes.add(
+            hashlib.sha256(envelope).digest()[:16])
+        return envelope
 
+    @_synchronized
     def decrypt(self, envelope: bytes):
         """Returns the inner JSON string, or None if any check fails
-        (not ready, too short, bad GCM tag, wrong version, bad HMAC,
-        replayed seq). HMAC is verified BEFORE the seq check."""
+        (not ready, too short, reflected own envelope, bad GCM tag,
+        wrong version, bad HMAC, replayed seq). HMAC is verified
+        BEFORE the seq check."""
         try:
             if not self.ready or len(envelope) < 12 + 16:
                 return None
-            nonce, ct = envelope[:12], envelope[12:]
-            outer = json.loads(
-                AESGCM(self._enc_key).decrypt(nonce, ct, AAD))
-            if outer.get("v") != PROTOCOL_VERSION:
+            # Reflexão: envelope idêntico a um que nós enviamos nunca
+            # é mensagem do par. No v3 as chaves/AAD de direção já
+            # barram; no legado v2 esta é a barreira do nosso lado.
+            if hashlib.sha256(envelope).digest()[:16] in \
+                    self._sent_envelope_hashes:
                 return None
-            seq = outer["seq"]
-            msg = outer["msg"]
-            expect = hmac_mod.new(self._mac_key,
-                                  struct.pack(">Q", seq) + msg.encode(),
-                                  hashlib.sha256).digest()
-            if not hmac_mod.compare_digest(expect, b64d(outer["hmac"])):
+            if self.negotiated_version == PROTOCOL_VERSION:
+                header_seq = struct.unpack(">Q", envelope[:8])[0]
+                if header_seq < 1 or \
+                        header_seq > MAX_MESSAGES_PER_EPOCH:
+                    return None
+                nonce = self._nonce_for(self._in_nonce_base,
+                                        header_seq)
+                outer = json.loads(AESGCM(
+                    bytes(self._in_enc_key)).decrypt(
+                        nonce, envelope[8:], _aad(self.peer_role)))
+                if outer.get("v") != PROTOCOL_VERSION:
+                    return None
+                seq = outer["seq"]
+                if type(seq) is not int or seq != header_seq:
+                    return None
+                msg = outer["msg"]
+                if not isinstance(msg, str):
+                    return None
+                expect = self._envelope_mac(
+                    self._in_mac_key, self.peer_role, seq,
+                    msg.encode())
+            else:
+                nonce, ct = envelope[:12], envelope[12:]
+                outer = json.loads(AESGCM(
+                    bytes(self._in_enc_key)).decrypt(nonce, ct, AAD))
+                if outer.get("v") != LEGACY_PROTOCOL_VERSION:
+                    return None
+                seq = outer["seq"]
+                msg = outer["msg"]
+                if type(seq) is not int or not isinstance(msg, str):
+                    return None
+                expect = hmac_mod.new(
+                    bytes(self._in_mac_key),
+                    struct.pack(">Q", seq) + msg.encode(),
+                    hashlib.sha256).digest()
+            if not hmac_mod.compare_digest(expect,
+                                           b64d(outer["hmac"])):
                 return None
-            if not isinstance(seq, int) or seq <= self._last_in_seq:
+            if seq < 1 or seq > MAX_MESSAGES_PER_EPOCH or \
+                    seq <= self._last_in_seq:
                 return None
             self._last_in_seq = seq
             return msg
@@ -263,7 +701,7 @@ class RelayConnection:
                 raise ValueError("%s deve ser > 0 ou None" % nome)
         self.token = token
         self.url = url if url is not None else RELAY_URL.format(token=token)
-        self.e2e = E2EChannel()
+        self.e2e = E2EChannel("muse")
         self.ws = None
         self.ping_interval_s = ping_interval_s
         self.inbound_timeout_s = inbound_timeout_s
@@ -315,7 +753,10 @@ class RelayConnection:
         criam um RelayConnection novo por reconexão, mas reconectar
         no mesmo objeto não pode herdar morte/heartbeat antigos nem
         deixar o socket velho segurando a sala (o hello novo seria
-        recusado com "muse already connected")."""
+        recusado com "muse already connected"). O canal E2E também
+        rota: par efêmero e nonce de época novos a cada connect(),
+        chaves antigas zeradas (F-13) — reusar o par entre conexões
+        fazia uma troca capturada voltar a valer."""
         if self.ws is not None or self._heartbeat_thread is not None:
             self.close()
         # Garante a parada mesmo se o close() acima já tinha rodado
@@ -328,8 +769,11 @@ class RelayConnection:
             self._closed = False
         self._stop_heartbeat = threading.Event()
         self._last_inbound = time.monotonic()
+        self.e2e.reset_for_new_connection()
 
     def _abort_connect(self):
+        # Connect falhou: nenhuma chave de sessão sobrevive.
+        self.e2e.close()
         self._stop_heartbeat.set()
         self._join_heartbeat()
         self._force_close_socket()
@@ -371,9 +815,11 @@ class RelayConnection:
                 continue
             if isinstance(obj, dict) and obj.get("type") == "key-exchange":
                 if self.e2e.complete_key_exchange(obj, auth):
+                    self._log_negotiated()
                     return
                 raise RuntimeError(
-                    "phone key-exchange failed HMAC verification")
+                    "phone key-exchange recusada (%s)"
+                    % (self.e2e.last_reject_reason or "inválida",))
 
     def close(self):
         """Fecha a conexão e para o heartbeat. Idempotente.
@@ -394,6 +840,9 @@ class RelayConnection:
             if self._dead_reason is None:
                 self._dead_reason = ("conexão com o relay fechada "
                                      "localmente")
+        # Chaves de sessão zeradas já no fechamento (F-13); um
+        # connect() seguinte rota o canal com par novo.
+        self.e2e.close()
         self._stop_heartbeat.set()
         self._join_heartbeat()
         ws = self.ws
@@ -676,6 +1125,15 @@ class RelayConnection:
         return ("relay fechou a conexão sem código/razão; socket "
                 "despejado ou encerrado pelo relay")
 
+    def _log_negotiated(self):
+        """Legado nunca é silencioso: sessão v2 com a build #194 é
+        explícita no log, com o resíduo dito. Sem token, sem chave."""
+        if self.e2e.negotiated_version == LEGACY_PROTOCOL_VERSION:
+            print("aviso E2E: app em protocolo legado v2 (build #194 "
+                  "ou anterior); proteções F-03/F-04 valem neste lado, "
+                  "mas o lado do app só fecha com a atualização.",
+                  flush=True)
+
     def recv_obj(self):
         """Next decrypted command/result dict. Skips non-blob frames
         and undecryptable blobs. If the phone reconnected with a fresh
@@ -717,15 +1175,26 @@ class RelayConnection:
                     # das 20:19 se perdeu. A chave pública reenviada é
                     # a do par atual do cliente (o par não muda por
                     # conexão); o segredo derivado é o mesmo dos dois
-                    # lados, e os contadores zeram juntos.
-                    print("re-handshake E2E: nova troca de chaves do "
-                          "telefone; reenviando a minha.",
-                          flush=True)
+                    # lados. Época nova do telefone = chaves novas e
+                    # contadores zerados juntos; reenvio da mesma
+                    # época (retry) é no-op no canal — nada zera — e
+                    # o reenvio da nossa troca é o que deixa o
+                    # telefone completar o lado dele.
+                    if self.e2e.last_complete_was_duplicate:
+                        print("re-handshake E2E: reenvio da mesma "
+                              "época do telefone (retry); reenviando "
+                              "a minha troca.", flush=True)
+                    else:
+                        print("re-handshake E2E: nova troca de chaves "
+                              "do telefone; reenviando a minha.",
+                              flush=True)
+                    self._log_negotiated()
                     self._send_plain(self.e2e.key_exchange_message(
                         auth_key(self.token), "muse"))
                     continue
                 raise RuntimeError(
-                    "phone key-exchange failed HMAC verification")
+                    "phone key-exchange recusada (%s)"
+                    % (self.e2e.last_reject_reason or "inválida",))
             inner = self.e2e.decrypt(raw)
             if inner is None:
                 continue

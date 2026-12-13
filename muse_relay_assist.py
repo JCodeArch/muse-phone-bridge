@@ -32,8 +32,8 @@ docs/REMOTE_ASSISTANCE_SECURITY.md §3.4):
   node_not_found, node_not_visible, rate_limited.
 
 Uso:
-    echo TOKEN | venv/bin/python muse_relay_assist.py <comando> [args...]
-    echo TOKEN | venv/bin/python muse_relay_assist.py        # interativo
+    printf %s "$CHAVE" | venv/bin/python muse_relay_assist.py <comando> [args...]
+    printf %s "$CHAVE" | venv/bin/python muse_relay_assist.py        # interativo
 
 No modo interativo, o token e a primeira linha do stdin e depois vem
 um comando por linha (screen, tap, swipe, type, back, home, recents,

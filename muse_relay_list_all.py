@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """List EVERY file in a phone folder, paging past the 100-item cap.
-Usage: echo TOKEN | python3 muse_relay_list_all.py <phone_path> <out.json>
+Usage: printf %s "$CHAVE" | python3 muse_relay_list_all.py <phone_path> <out.json>
 Writes [{"name": ..., "isFolder": ..., "size": ...}] with all entries.
 Commands travel E2E-encrypted (protocol v2, see muse_relay_e2e.py).
 """
