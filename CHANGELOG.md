@@ -2,6 +2,70 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Timers e diagnóstico exportável, P1-3/P1-2 (2026-12-12)
+
+> Causa raiz: o `expiryChecker` era postado a cada
+> `onStartCommand` sem `removeCallbacks` (starts repetidos na
+> mesma instância empilhavam checkers, e o `onDestroy` não
+> removia o da instância morta) e o reenvio da troca de chaves
+> desistia após 3 tentativas/15 s, só recuperando com Reconectar
+> manual. E diagnosticar exigia foto da tela: `crypto.ready`,
+> última troca de chaves e mensagens não entregues não eram
+> visíveis. Sem mudança no cliente Python, no Worker ou no
+> protocolo (sem flag day). Prova sem celular:
+> `test_p1_timers_snapshot.py` 81/81 (espelho da política +
+> simulações + snapshot com segredo falso ausente do texto) e
+> regressões `test_outbound_queue.py` 53/53,
+> `test_relay_heartbeat.py` 21/21, `test_e2e_rehandshake.py`
+> 11/11. Kotlin não compilou na VM de desenvolvimento (sem
+> Java/Android SDK); primeira compilação é o `assembleRelease`
+> da CI. Testes R11a/R11b e do snapshot no celular real
+> pendentes (ver `docs/TEST_CHECKLIST.md` §12).
+
+### Fixed
+- `expiryChecker` único (`RelayService.kt`): todo agendamento
+  passa por `scheduleExpiryChecker()`, que remove o post
+  anterior antes de postar — no máximo um checker por instância,
+  mesmo com starts repetidos; o `onDestroy` remove o checker da
+  instância morta (antes ele seguia vivo no Handler da main,
+  segurando a instância e podendo cortar a conexão da nova) e,
+  expirada a chave, o checker não se reagenda. Os três caminhos
+  de limpeza da fila por expiração do P0-4 não mudaram.
+- Reenvio da troca de chaves com backoff sem desistência
+  (`KeyExchangeRetryPolicy.kt`, `RelayService.kt`,
+  `ConnectionState.kt`): reenvios em +5/+10/+20/+40/+70/+100/
+  +130 s com teto de 30 s enquanto o Muse estiver na sala e o
+  canal não completar (3 reenvios dentro do TTL de 30 s da fila
+  de saída, 6 dentro do de 120 s; expirada a fila com registro,
+  o reenvio continua). Cancela quando o canal completa, o Muse
+  sai da sala, o socket cai, num novo `connect()`, na expiração
+  da chave, na revogação e no desligar/`onDestroy`, com guarda
+  de geração contra cancelamento durante o envio. O detalhe do
+  status no canal pendente diz a tentativa e o próximo reenvio
+  em vez de pedir Reconectar; o Histórico registra as 3
+  primeiras tentativas e depois uma a cada dez.
+
+### Added
+- Snapshot de diagnóstico exportável (`DiagnosticSnapshot.kt`,
+  `MainActivity.kt`, `RelayService.kt`, `CryptoChannel.kt`):
+  menu hambúrguer → "Compartilhar diagnóstico" gera texto puro
+  no aparelho e abre o seletor do Android (sem conta/upload/
+  comando remoto) com versão/build, estado socket/presença/
+  canal, última troca de chaves completa (metadado novo no
+  `CryptoChannel`, sem tocar na criptografia), reenvio em
+  andamento, fila de saída, mensagens não entregues acumuladas
+  (contador persistido nos 5 pontos de perda definitiva;
+  regeneráveis/adiados não contam), validade da chave só como
+  tempo restante, bateria/espaço/rede/permissões/Drive/
+  acessibilidade/sessão de ajuda (sem objetivo), Histórico e
+  auditorias de sessão e de ajuda (últimas 50/30, com
+  integridade da cadeia; sem texto de tela, IDs ou hashes).
+  Toda linha livre é redigida (e-mail, link, caminho completo
+  vira "…/nome", UUID, código de 6 dígitos, sequência longa com
+  cara de segredo); a chave de pareamento nunca é lida nesse
+  caminho. A geração é registrada no Histórico e na auditoria
+  de sessão.
+
 ## [Unreleased] — Status honesto e fila de saída, P0-4 (2026-12-12)
 
 > Causa raiz: `sendBlobJson` descartava a mensagem quando o canal
