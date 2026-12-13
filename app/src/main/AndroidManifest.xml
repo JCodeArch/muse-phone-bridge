@@ -62,10 +62,14 @@
         <receiver
             android:name=".RestartReceiver"
             android:exported="false" />
-        <provider
-            android:name=".MuseBridgeProvider"
-            android:authorities="com.jonathas.musebridge"
-            android:exported="true"
-            android:grantUriPermissions="true" />
+        <!-- Sem ContentProvider exportado (F-01, revisão de
+             segurança 2026-12-12): o MuseBridgeProvider antigo era
+             exported=true sem permissão nem autenticação — qualquer
+             app do aparelho podia listar e ler arquivos do
+             armazenamento compartilhado ao alcance do Bridge,
+             contornando pareamento, expiração/revogação e auditoria.
+             Ele nunca foi usado (o caminho real é o relay E2E) e foi
+             removido. Não reintroduzir provider exportado sem
+             permissão de assinatura e os mesmos controles do relay. -->
     </application>
 </manifest>
