@@ -203,7 +203,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Só diz se o celular está online. Não é segredo e não dá acesso a nada."
+                    android:text="Só diz se o celular está online e não dá acesso a arquivos, mas quem conhece o ID consegue sondar isso — por isso ele fica oculto."
                     android:textColor="#6E6480"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -348,7 +348,6 @@
                         android:padding="10dp"
                         android:text="••••••••••••"
                         android:textColor="#2D2338"
-                        android:textIsSelectable="true"
                         android:textSize="14sp"
                         android:typeface="monospace" />
 
@@ -528,7 +527,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="2"
-                    android:text="Nenhuma pasta liberada ainda."
+                    android:text="Nenhuma pasta escolhida ainda (opcional)."
                     android:textColor="#6E6480"
                     android:textSize="12sp" />
             </LinearLayout>
