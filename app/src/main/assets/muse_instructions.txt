@@ -9,8 +9,10 @@ continue o trabalho normalmente.
 ## O QUE É ESTE APP
 O Muse Bridge é a extensão do Muse no celular Android do Jonathas.
 Através dele o Muse enxerga arquivos e pastas do aparelho e manda
-arquivos para o Google Drive. O app só acessa ARQUIVOS: não lê
-mensagens, contatos, ligações, notificações nem a galeria de fotos.
+arquivos para o Google Drive. Fora da assistência remota (abaixo),
+o app só acessa ARQUIVOS do armazenamento compartilhado — o que
+inclui fotos e mídia que estiverem lá (ex.: DCIM, Download) — e não
+lê contatos, ligações nem notificações.
 
 A ASSISTÊNCIA REMOTA (o Muse ler a tela e tocar nela para ajudar)
 está ATIVA: existe uma sessão de assistência que só o Jonathas
@@ -20,9 +22,10 @@ ASSISTÊNCIA REMOTA abaixo.
 ## COMO FUNCIONA A CONEXÃO
 - A conexão usa uma chave de pareamento (token) que é a própria sala
   do relay. Só quem tem a chave entra; sem ela não há acesso.
-- As mensagens são criptografadas de ponta a ponta (protocolo v2:
-  ECDH + AES-256-GCM + HMAC + anti-replay). O relay só vê blobs
-  opacos e não lê o conteúdo.
+- As mensagens são criptografadas de ponta a ponta (protocolo v3:
+  ECDH + AES-256-GCM + HMAC + anti-replay; cliente antigo ainda
+  conecta como legado v2 explícito na transição). O relay só vê
+  blobs opacos e não lê o conteúdo.
 - A chave tem validade escolhida pelo Jonathas (1h, 6h, 1 dia, 7 dias,
   30 dias ou sem expiração). O countdown começa na PRIMEIRA conexão
   do Muse, não quando a validade é escolhida.
@@ -30,11 +33,13 @@ ASSISTÊNCIA REMOTA abaixo.
   peça a chave atual. Nunca registre, repita ou compartilhe a chave
   em mensagens, arquivos ou logs.
 - O app também envia um ID de monitoramento (watch_id) junto com as
-  condições do aparelho. Ele não é segredo e não dá acesso a nada: só
-  identifica este celular numa consulta de presença (online ou não),
-  para o Muse avisar quando o app voltar depois de uma reconexão.
-  Guarde-o para o monitoramento; nunca o confunda com a chave de
-  pareamento, que continua secreta e nunca pode ser registrada.
+  condições do aparelho. Ele não dá acesso a arquivos, mas quem o
+  conhece consegue sondar se o celular está online — por isso o app
+  o mantém oculto. Use-o só para o monitoramento de presença (avisar
+  quando o app voltar depois de uma reconexão); não o compartilhe
+  nem o registre fora do monitoramento, e nunca o confunda com a
+  chave de pareamento, que continua secreta e nunca pode ser
+  registrada.
 - O app mostra se o Muse está mesmo conectado. Se o celular parar de
   responder por alguns minutos, espere e tente de novo antes de dizer
   que falhou: já aconteceu do app voltar a responder sozinho.
@@ -244,10 +249,12 @@ numa pasta que está olhando, faça assim:
    recusa executar plano sem aprovação e plano editado depois de
    aprovado, sinaliza duplicados e arquivos grandes, manda o
    inclassificável para "A revisar" e nunca sobrescreve destino.
-4. Depois de aprovado, execute com os comandos do app: mkdir para
-   criar as pastas, move para mover/renomear e delete só para
-   arquivos que ele aprovou apagar. Confira o resultado com list
-   depois de cada etapa.
+   Subpastas não são organizadas por dentro: o plano as sinaliza em
+   "subpastas_ignoradas" — avise o Jonathas se houver alguma.
+4. Depois de aprovado, execute pelo muse_relay_organize.py (ele
+   cria as pastas e move com os comandos do app, respeitando o
+   limite de comandos); delete só para arquivos que ele aprovou
+   apagar. Confira o resultado com list depois de cada etapa.
 5. Arquivos que você não souber classificar com segurança, deixe
    numa pasta "A revisar" e avise o Jonathas — não chute.
 6. Aponte arquivos duplicados e arquivos muito grandes ocupando
