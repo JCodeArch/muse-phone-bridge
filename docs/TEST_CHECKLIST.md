@@ -373,3 +373,108 @@ testes abaixo exigem o celular real com a build nova instalada
       manter o canal caído por mais de 2 min com mensagem na
       fila → Histórico registra a expiração e nada é entregue
       depois. — ⏳ pendente — celular real
+
+## 12. Timers e diagnóstico exportável (P1-3/P1-2, 2026-12-12)
+
+Causa raiz (timers): o `expiryChecker` era postado direto no
+`onStartCommand` sem `removeCallbacks` — cada
+`startForegroundService` na mesma instância (a MainActivity chama
+no `onCreate` dela) empilhava mais um checker acordando a cada
+minuto, e o `onDestroy` não removia nenhum (o checker da
+instância morta seguia vivo no Handler da main). E o reenvio da
+troca de chaves desistia após 3 tentativas/15 s: resposta perdida
+por mais que isso só recuperava com Reconectar manual. Correção:
+agendamento único do checker (`scheduleExpiryChecker` remove
+antes de postar; `onDestroy` remove o dele; expirado não
+reagenda) e reenvio com backoff sem desistência enquanto o Muse
+estiver na sala (`KeyExchangeRetryPolicy.kt`: reenvios em
++5/+10/+20/+40/+70/+100/+130 s, teto de 30 s — 3 reenvios dentro
+do TTL de 30 s da fila, 6 dentro do de 120 s; depois do TTL a
+fila expira com registro, decisão do P0-4, e o reenvio continua).
+Cancelamentos: canal completo, Muse saiu da sala, socket caiu,
+novo `connect()`, chave expirada, revogação, desligar/`onDestroy`
+— com guarda de geração para cancelamento durante o envio não
+ressuscitar o reenvio. O status no canal pendente diz a tentativa
+("Reenviando a troca de chaves automaticamente (tentativa N;
+próxima em até Xs).") em vez de pedir Reconectar.
+
+Causa raiz (observabilidade): diagnosticar exigia foto da tela e
+o Histórico colado na mão; `crypto.ready`, última troca de chaves
+e mensagens não entregues não eram visíveis em lugar nenhum.
+Correção: menu hambúrguer → "Compartilhar diagnóstico" gera texto
+puro no aparelho (estado socket/presença/canal, última troca de
+chaves completa, reenvio, fila, não entregues acumulados, versão,
+validade da chave só como tempo restante, bateria/espaço/rede/
+permissões, Histórico, auditoria de sessão e de ajuda com
+integridade da cadeia) e abre o seletor do Android. Nunca entram:
+chave de pareamento (valor ou hash), IDs, e-mail, conteúdo de
+mensagens, texto/dump de tela, objetivo da ajuda, caminhos
+completos (reduzidos a "…/nome-do-arquivo"). Sem mudança no
+cliente Python nem no protocolo (sem flag day): o snapshot é
+local e o reenvio manda a mesma troca de chaves de sempre, que o
+cliente já responde a cada vez.
+
+Prova sem celular (2026-12-12, nesta VM):
+`test_p1_timers_snapshot.py` 81/81 PASS (espelho da política +
+simulação de Handler/reenvio/cancelamentos + snapshot com
+segredo falso presente no estado e ausente do texto + varredura
+das fontes Kotlin). Regressões: `test_outbound_queue.py` 53/53,
+`test_relay_heartbeat.py` 21/21, `test_e2e_rehandshake.py` 11/11.
+Kotlin não compilou nesta VM (sem Java/Android SDK): primeira
+compilação é o `assembleRelease` da CI. Os testes abaixo exigem o
+celular real com a build nova instalada (conferir a versão no
+"Sobre o app" antes).
+
+- [ ] **R11a** — expiryChecker único (P1-3): com o app conectado,
+      abrir e fechar a tela do app várias vezes (voltar à tela
+      inicial e reabrir, girar a tela se possível) e tocar
+      "Reconectar" 2–3 vezes. Depois, na aba Chave, escolher
+      validade de 1 hora e conectar o Muse para iniciar a
+      contagem; aguardar expirar (ou adiantar conferindo o
+      snapshot no caminho: "Expira em ..."). Critério de pronto:
+      ao expirar, o Histórico mostra UMA linha "Chave expirada.
+      Acesso cortado.", o status vira "Desconectado do Muse" com
+      o detalhe "Chave expirada. Revogue o pareamento para gerar
+      uma nova.", a fila (se havia mensagem) é limpa uma única
+      vez com registro, e NENHUMA linha nova de expiração aparece
+      nos minutos seguintes (checker duplicado ou da instância
+      morta repetiria o corte). Revogar e conectar com a chave
+      nova funciona normalmente. — ⏳ pendente — celular real
+      (a unicidade em si é provada sem celular no
+      `test_p1_timers_snapshot.py`; aqui se prova o comportamento
+      no aparelho)
+- [ ] **R11b** — Reenvio sem desistência (P1-3): Muse na sala sem
+      responder à troca de chaves por mais de 15 s (cliente de
+      teste que entra na sala e segura a resposta, ou rede do
+      cliente pausada logo após conectar). Critério de pronto: o
+      status fica "Preparando canal seguro..." (ponto âmbar) com
+      o detalhe "Reenviando a troca de chaves automaticamente
+      (tentativa N; próxima em até Xs)." avançando (tentativas
+      por volta de 5/10/20/40/70 s), o Histórico registra as 3
+      primeiras tentativas e NÃO aparece "canal E2E parado" nem
+      pedido de Reconectar; mensagem gerada no celular durante a
+      espera aparece como aguardando envio e, se a espera passar
+      de 2 min, expira com registro no Histórico; quando o
+      cliente voltar a responder, o canal completa sozinho
+      ("Conectado ao Muse", "Canal criptografado estabelecido
+      com o Muse." no Histórico) SEM tocar em Reconectar.
+      Variante: Muse sai da sala durante o reenvio → status
+      volta a "Aguardando o Muse..." e o reenvio para (snapshot
+      mostra "Reenvio da troca de chaves: inativo" com a última
+      contagem). — ⏳ pendente — celular real
+- [ ] **Snapshot de diagnóstico** (P1-2): menu hambúrguer →
+      "Compartilhar diagnóstico" → colar o texto no chat.
+      Critério de pronto: o texto traz versão/build iguais ao
+      "Sobre o app", estado da conexão coerente com a tela
+      (status, socket, Muse na sala, canal pronto), última
+      troca de chaves completa com hora e idade, fila e não
+      entregues, validade da chave só como tempo, bateria/
+      espaço/rede, Histórico e as duas auditorias com "cadeia
+      íntegra: sim"; NÃO contém a chave de pareamento (conferir
+      visualmente na aba Chave sem colar a chave em lugar
+      nenhum), e-mail do Drive, caminho completo de arquivo
+      (só "…/nome"), texto de tela nem objetivo de ajuda; o
+      Histórico registra "Diagnóstico gerado para
+      compartilhamento." Repetir com o Muse desconectado e com
+      uma sessão de ajuda ativa: os campos mudam de acordo e o
+      objetivo continua ausente. — ⏳ pendente — celular real
