@@ -17,9 +17,14 @@ minutes) and compares with the previous state saved in <state_file>
 - ONLINE: online, was already online (or state file missing).
 - TRANSITION_OFFLINE: was online, now offline.
 - OFFLINE: offline, was already offline (or state file missing).
-- ERROR: the endpoint failed (network, non-200, bad JSON). The state
-  file is NOT touched, so a transient failure never fakes a
-  transition.
+- ERROR: the endpoint failed (network, non-200, bad JSON) even after
+  one retry. The state file is NOT touched, so a transient failure
+  never fakes a transition. The reason goes to stderr as
+  "ERROR:<type>:<detail>" (stdout stays exactly "ERROR" for the
+  cron): from 2026-12-09 to 12-12 this script printed bare ERROR for
+  days and hid that the cause was the VM's network environment
+  (direct egress intercepted, proxy required), not the relay —
+  never hide the reason again.
 
 Exit codes: 0 for all check outcomes (including ERROR); 2 for bad
 arguments. The script never takes, prints or stores the pairing
@@ -29,6 +34,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -77,12 +83,26 @@ def main():
         print("usage: muse_relay_watch.py <watch_id> <state_file>",
               file=sys.stderr)
         return 2
-    try:
-        online = check_online(watch_id)
-    except (urllib.error.URLError, OSError, ValueError, KeyError):
-        print("ERROR")
-        return 0
-    if online is None:
+    online = None
+    last_error = None
+    # One retry: a single transient network failure should not read
+    # as a broken watcher for a whole cron cycle.
+    for attempt in (1, 2):
+        try:
+            online = check_online(watch_id)
+            last_error = None
+            break
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            last_error = e
+            if attempt == 1:
+                time.sleep(3)
+    if last_error is not None or online is None:
+        detail = (
+            "%s:%s" % (type(last_error).__name__, last_error)
+            if last_error is not None
+            else "non-200 response"
+        )
+        print("ERROR:%s" % detail, file=sys.stderr)
         print("ERROR")
         return 0
     previous = read_state(state_file)
