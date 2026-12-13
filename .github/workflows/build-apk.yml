@@ -60,3 +60,7 @@ jobs:
         with:
           name: Muse Bridge
           path: app/build/outputs/apk/release/app-release.apk
+          # Sem isto o padrão é 90 dias: a ~1 build/dia os artefatos
+          # estouram a cota gratuita de 500 MB (docs/CUSTOS_E_LIMITES.md).
+          # 7 dias bastam: o APK entregue é arquivado fora do GitHub.
+          retention-days: 7
