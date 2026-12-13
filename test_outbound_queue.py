@@ -19,6 +19,7 @@ Nenhum dado sai da máquina; não há token nem rede aqui.
 Uso: venv/bin/python test_outbound_queue.py (saída 0 = passou).
 """
 import json
+import pathlib
 import sys
 from dataclasses import dataclass, field
 from enum import Enum
@@ -272,6 +273,10 @@ class PhoneSim:
         self.queue_token_hash = "hash-token-1"
         self.current_token_hash = "hash-token-1"
         self.instance_token_hash = "hash-token-1"
+        # Geração de limpeza (revisão 2026-12-13): clear incrementa;
+        # descarga em voo confere antes de enviar/devolver à cabeça.
+        self.clear_generation = 0
+        self.undelivered = []
         self.update_status()
 
     def check_queue_token(self):
@@ -388,7 +393,7 @@ class PhoneSim:
                 "o aviso ao Muse sai quando o canal completar.")
         else:
             self.historico.append(
-                "Chunk de arquivo não enviado: canal indisponível; "
+                "Parte do arquivo não enviada: conexão indisponível; "
                 "a transferência será interrompida.")
         return False
 
@@ -409,20 +414,34 @@ class PhoneSim:
                             or not self.server_connected
                             or not self.muse_online):
                         break
+                    generation = self.clear_generation
                     entry = self.queue.poll()
                     if entry is None:
                         drained = True
                         break
+                    if generation != self.clear_generation:
+                        # Limpeza (peer-offline/expiração/revogação)
+                        # venceu a corrida: a entrada em voo não é
+                        # entregue nem devolvida; conta não entregue.
+                        self.undelivered.append("queue_cleared_inflight")
+                        continue
                     if entry.is_expired(self.now_ms):
                         expired.append(entry)
                         continue
                     envelope = self.encrypt(entry.text)
                     if envelope is None:
-                        if self.queue.requeue_head(entry) is not None:
+                        if generation != self.clear_generation:
+                            self.undelivered.append(
+                                "queue_cleared_inflight")
+                        elif self.queue.requeue_head(entry) is not None:
                             self.superseded_count += 1
                         break
                     if not self.transport.send(envelope):
-                        if self.queue.requeue_head(entry) is not None:
+                        if generation != self.clear_generation:
+                            # Não ressuscita na fila limpa.
+                            self.undelivered.append(
+                                "queue_cleared_inflight")
+                        elif self.queue.requeue_head(entry) is not None:
                             self.superseded_count += 1
                         failure_reason = "transport"
                         break
@@ -505,6 +524,7 @@ class PhoneSim:
         self.update_status()
 
     def clear_queue(self, audit_reason, human_reason):
+        self.clear_generation += 1
         cleared = self.queue.clear()
         self.sweep_scheduled = False
         self.flush_failure_logged = False
@@ -995,6 +1015,60 @@ def cenario_j_restart_e_revogacao():
           and sim.queue.size == 0)
 
 
+def cenario_k_limpeza_durante_descarga():
+    print("\n== k) limpeza durante a descarga não ressuscita nem "
+          "entrega a entrada em voo (revisão 2026-12-13) ==",
+          flush=True)
+    sim = PhoneSim()
+    assert sim.send_blob_json({"cmd": "count", "n": 1})
+    assert sim.send_blob_json({"cmd": "count", "n": 2})
+    # Muse sai da sala no meio do send da primeira entrada e o
+    # transporte recusa: sem geração, o requeueHead ressuscitava a
+    # entrada na fila já limpa e ela saía para o próximo Muse.
+    sim.transport.fail_attempts = {1}
+    sim.transport.on_send = lambda env, att: sim.peer_offline()
+    sim.channel_complete()
+    check("k. entrada em voo não volta para a fila limpa",
+          sim.queue.size == 0 and not sim.transport.delivered)
+    check("k. entrada em voo conta como não entregue",
+          sim.undelivered == ["queue_cleared_inflight"])
+    sim.transport.on_send = None
+    sim.transport.fail_attempts = set()
+    sim.muse_online = True
+    sim.try_flush()
+    check("k. nada é entregue ao Muse seguinte",
+          not sim.transport.delivered and sim.queue.size == 0)
+    # Contratos na fonte Kotlin (o espelho sozinho não prova).
+    relay = (pathlib.Path(__file__).parent
+             / "app/src/main/java/com/jonathas/musebridge"
+             / "RelayService.kt").read_text(encoding="utf-8")
+    check("k. fonte: geração de limpeza existe e clear incrementa",
+          "outboundClearGeneration" in relay
+          and "outboundClearGeneration.incrementAndGet()" in relay)
+    check("k. fonte: descarga confere a geração antes de devolver",
+          relay.count("outboundClearGeneration.get()") >= 2)
+    check("k. fonte: comando captura o hash na recepção e confere "
+          "na execução (revogação mata comando enfileirado)",
+          "capturedQueueTokenHash" in relay
+          and "capturedQueueTokenHash != queueTokenHash" in relay)
+    # Ack espúrio/atrasado e bloco curto (outras frentes).
+    check("k. fonte: ack só conta dentro da faixa e já enviado",
+          "index in 0 until activeSendTotalChunks" in relay
+          and "index in activeSentIndices" in relay
+          and "ackTransferId == activeSendId" in relay)
+    check("k. fonte: bloco curto é file_changed, não send-done",
+          "filled != expectedBytes" in relay)
+    # Espelho da validação de ack: sucesso exige todos os índices.
+    total, sent_idx, acked = 3, {0, 1}, set()
+    for idx, tid in [(2, None), (99, None), (0, "velha"), (0, None),
+                     (1, None)]:
+        if (0 <= idx < total and idx in sent_idx
+                and tid in (None, "atual")):
+            acked.add(idx)
+    check("k. ack espúrio/atrasado não declara sucesso",
+          acked == {0, 1} and len(acked) < total)
+
+
 def main():
     for cenario in (cenario_i_derive, cenario_classificacao,
                     cenario_a_enqueue_e_descarga,
@@ -1002,7 +1076,8 @@ def main():
                     cenario_c_ttl_e_limites, cenario_d_limpezas,
                     cenario_e_epoca_da_descarga, cenario_f_supersessao,
                     cenario_g_nunca_enfileira, cenario_h_falha_no_meio,
-                    cenario_j_restart_e_revogacao):
+                    cenario_j_restart_e_revogacao,
+                    cenario_k_limpeza_durante_descarga):
         try:
             cenario()
         except BaseException as exc:  # noqa: BLE001 - teste

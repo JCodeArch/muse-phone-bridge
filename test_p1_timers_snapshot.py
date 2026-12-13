@@ -93,7 +93,8 @@ _URL = re.compile(r"https?://\S+", re.I)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _ABS_PATH = re.compile(
     r"/(?:storage|sdcard|data|mnt|system|proc|dev|etc|var|home|root|"
-    r"emulated)(?:/[^\s(),;\"']+)+")
+    r"emulated)(?:/[^\s(),;\"'/]+(?: [^\s(),;\"'/]+)* ?(?=/))*"
+    r"(?:/[^\s(),;\"'/]+)?")
 _CONTENT_URI = re.compile(r"content://\S+")
 _REL_PATH = re.compile(r"(?:[A-Za-z0-9._~%+\-]+/){2,}[A-Za-z0-9._~%+\-]*")
 _UUID = re.compile(
@@ -568,6 +569,15 @@ def cenario_snapshot():
           len(sanitize("x " * 300)) <= 240)
     check("sanitize: pacote de app sobrevive (diagnóstico de recusa)",
           sanitize("com.android.settings") == "com.android.settings")
+    # Revisão 2026-12-13: pasta com espaço no caminho absoluto não
+    # pode vazar o resto da árvore (a regex parava no espaço).
+    check("sanitize: caminho com pasta com espaço reduz ao nome",
+          sanitize("em /storage/emulated/0/Minha Pasta/segredo.txt fim")
+          == "em …/segredo.txt fim",
+          sanitize("em /storage/emulated/0/Minha Pasta/segredo.txt fim"))
+    check("sanitize: pasta com espaço no fim do nome",
+          sanitize("/storage/emulated/0/Emulador /Roms/jogo.zip")
+          == "…/jogo.zip")
     check("humanDuration: formatos",
           [human_duration(v) for v in (5_000, 200_000, 7_500_000,
                                        259_200_000, -1)]
@@ -630,8 +640,27 @@ def cenario_fontes():
           crypto.index("ready = true")
           < crypto.index("lastCompletedElapsedMs = elapsedMs"))
     undelivered = len(re.findall(r"registerUndelivered\(\s*this,", relay))
-    check("fonte: contador de não entregues nos 5 pontos de perda",
-          undelivered == 5, "%d pontos" % undelivered)
+    check("fonte: contador de não entregues nos pontos de perda",
+          undelivered == 6, "%d pontos" % undelivered)
+    # Revisão adversarial 2026-12-13 (frente serviço/notificações).
+    watch = read_kt("WatchId.kt")
+    check("fonte: WatchId cai para prefs comuns se a leitura cifrada "
+          "falhar (não só a abertura)",
+          "legacyId" in watch and watch.count("catch (_: Exception)") >= 2)
+    pairing = read_kt("PairingStore.kt")
+    check("fonte: PairingStore serializa token/expiração entre "
+          "instâncias (lock estático)",
+          "companion object" in pairing
+          and pairing.count("synchronized(lock)") >= 4)
+    activity = read_kt("ActivityLog.kt")
+    check("fonte: ActivityLog.redact mata newline e sequência longa "
+          "com cara de chave",
+          "\\\\r\\\\n" in activity and "{40,}" in activity)
+    check("fonte: snapshot sem serviço diz desconhecido, não 'não'",
+          "desconhecido (serviço não rodou neste processo)" in snapshot)
+    check("fonte: snapshot chama pasta escolhida de atalho (F-05)",
+          "pastas escolhidas (atalhos" in snapshot
+          and "pastas liberadas" not in snapshot)
     check("fonte: nenhum 'relay' novo em texto de usuário do snapshot",
           "relay" not in snapshot.lower().split("como relaywatchdog")[0]
           .split("snapshot de diagnóstico")[1])

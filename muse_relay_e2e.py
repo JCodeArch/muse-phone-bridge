@@ -103,6 +103,19 @@ LEGACY_PROTOCOL_VERSION = 2
 # antigos na transição). O v3 usa AAD por direção, ver _aad().
 AAD = b"muse-bridge-e2e-v1"
 MAX_BLOB_BYTES = 1_048_576
+# Teto do campo data em caracteres base64 (1 MiB decodificado são
+# ~1,4M de caracteres; mesmo teto do onRelayBlob no app). Conferido
+# ANTES de decodificar, para um frame hostil não forçar a alocação
+# do blob decodificado gigante só para ser descartado depois.
+MAX_BLOB_B64_CHARS = 1_400_000
+# Razões de erro/fechamento que o Worker realmente manda e que
+# podem ser ecoadas na RelayClosedError. Qualquer outro texto do
+# relay é omitido: o relay conhece o token (vai na URL) e ecoar a
+# razão verbatim deixaria um relay hostil embutir o token (ou
+# quebra de linha) na exceção que os chamadores registram.
+_KNOWN_RELAY_REASONS = frozenset({
+    "muse already connected", "stale muse evicted", "unknown type",
+})
 # Tetos por época (F-13): o nonce GCM determinístico é único enquanto
 # o seq não repete sob a mesma chave; o teto fica muito abaixo do
 # limite de invocações do GCM determinístico (2^32) e do seq de 64
@@ -392,8 +405,9 @@ class E2EChannel:
             if len(nonce) != EPOCH_NONCE_BYTES:
                 return self._reject("nonce")
             if (not isinstance(versions, list) or not versions
-                    or any(type(v) is not int for v in versions)
-                    or 3 not in versions or max(versions) > 3
+                    or any(type(v) is not int or v not in (2, 3)
+                           for v in versions)
+                    or 3 not in versions
                     or len(set(versions)) != len(versions)):
                 return self._reject("versions")
             expect = self._key_exchange_mac(
@@ -404,9 +418,11 @@ class E2EChannel:
             if not hmac_mod.compare_digest(expect,
                                            b64d(obj["hmac_v3"])):
                 return self._reject("hmac")
-            # Anúncio v3 autenticado: daqui em diante, troca v2
-            # deste par é downgrade e é recusada.
-            self.peer_announced_v3 = True
+            # O pin anti-downgrade só liga quando a época v3 é
+            # ACEITA (instalação abaixo): troca autenticada mas
+            # recusada (replay de época antiga, ponto inválido,
+            # teto) não pode envenenar o pin e prender o canal
+            # recusando o re-handshake legítimo seguinte.
             fingerprint = hashlib.sha256(_frame(
                 b"muse-bridge-epoch-v3", self.peer_role.encode(), pub,
                 nonce)).digest()[:16]
@@ -422,9 +438,18 @@ class E2EChannel:
             if not hmac_mod.compare_digest(expect, b64d(obj["hmac"])):
                 return self._reject("hmac")
             nonce = None
+            # Fingerprint legado sobre a coordenada X, não sobre a
+            # pub inteira: o ponto negado -P tem o mesmo X, deriva
+            # o mesmo segredo ECDH e as mesmas chaves legadas —
+            # com fingerprint distinto ele zeraria os contadores
+            # com as mesmas chaves e o envelope antigo reexecutaria
+            # (F-03). P e -P são a mesma época legada (duplicate).
+            # No v3 o transcript inclui a pub inteira e separa.
+            x_coord = pub[len(_P256_SPKI_PREFIX):
+                          len(_P256_SPKI_PREFIX) + 32]
             fingerprint = hashlib.sha256(_frame(
                 b"muse-bridge-epoch-v2", self.peer_role.encode(),
-                pub)).digest()[:16]
+                x_coord)).digest()[:16]
 
         if fingerprint == self._current_epoch:
             # Retry da época atual (P1-3): convergir sem zerar
@@ -782,6 +807,23 @@ class RelayConnection:
                 self._dead_reason = ("conexão com o relay não "
                                      "estabelecida (connect falhou)")
 
+    @staticmethod
+    def _decode_blob(msg):
+        """data de um frame blob -> bytes, ou None se malformado
+        (ausente, não-string, base64 inválido, acima do teto).
+        Blob hostil/malformado é pulado por quem chama, nunca uma
+        exceção crua derrubando o cliente — mesmo comportamento do
+        onRelayBlob no app."""
+        data = msg.get("data")
+        if not isinstance(data, str) or \
+                len(data) > MAX_BLOB_B64_CHARS:
+            return None
+        try:
+            raw = b64d(data)
+        except Exception:
+            return None
+        return raw if len(raw) <= MAX_BLOB_BYTES else None
+
     def _wait_hello_ok(self, deadline):
         while True:
             try:
@@ -809,8 +851,11 @@ class RelayConnection:
                     "phone saiu da sala durante o handshake")
             if msg.get("type") != "blob":
                 continue
+            raw = self._decode_blob(msg)
+            if raw is None:
+                continue
             try:
-                obj = json.loads(b64d(msg["data"]).decode())
+                obj = json.loads(raw.decode())
             except Exception:
                 continue
             if isinstance(obj, dict) and obj.get("type") == "key-exchange":
@@ -1089,10 +1134,17 @@ class RelayConnection:
                 if tipo == "error":
                     # Ex.: "muse already connected" — o Worker manda
                     # o erro e fecha 1008 em seguida. Falhar já, com
-                    # a causa, em vez de esperar o fechamento.
+                    # a causa, em vez de esperar o fechamento. Só
+                    # razões conhecidas são ecoadas (ver
+                    # _KNOWN_RELAY_REASONS): texto livre do relay
+                    # não entra na exceção/log.
+                    detalhe = msg.get("error")
+                    if not isinstance(detalhe, str) or \
+                            detalhe not in _KNOWN_RELAY_REASONS:
+                        detalhe = "erro do relay (detalhe omitido)"
                     reason = self._mark_dead(
                         "relay recusou/encerrou a conexão: %s"
-                        % (msg.get("error") or "erro sem detalhe",))
+                        % (detalhe,))
                     raise RelayClosedError(reason)
                 return msg
         finally:
@@ -1119,6 +1171,11 @@ class RelayConnection:
         if payload and len(payload) >= 2:
             codigo = struct.unpack(">H", payload[:2])[0]
             detalhe = payload[2:].decode("utf-8", "replace").strip()
+            # Só razões conhecidas do Worker são ecoadas; texto
+            # livre do relay não entra na exceção/log (poderia
+            # embutir o token, que o relay conhece da URL).
+            if detalhe not in _KNOWN_RELAY_REASONS:
+                detalhe = ""
             return ("relay fechou a conexão (código %d%s); socket "
                     "despejado ou encerrado pelo relay"
                     % (codigo, ": " + detalhe if detalhe else ""))
@@ -1156,9 +1213,9 @@ class RelayConnection:
                 raise PeerOfflineError("phone saiu da sala")
             if msg.get("type") != "blob":
                 continue
-            raw = b64d(msg["data"])
-            if len(raw) > MAX_BLOB_BYTES:
-                continue
+            raw = self._decode_blob(msg)
+            if raw is None:
+                continue  # blob malformado/oversize: pula, não cai
             try:
                 plain = json.loads(raw.decode())
             except Exception:
@@ -1198,4 +1255,10 @@ class RelayConnection:
             inner = self.e2e.decrypt(raw)
             if inner is None:
                 continue
-            return json.loads(inner)
+            try:
+                obj = json.loads(inner)
+            except Exception:
+                continue  # inner autenticado mas não-JSON: pula
+            if not isinstance(obj, dict):
+                continue  # contrato é dict; outro tipo é malformado
+            return obj

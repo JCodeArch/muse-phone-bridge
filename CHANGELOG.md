@@ -2,6 +2,109 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Correção de compilação ListedFile (2026-12-13)
+
+> A CI (build #211) provou que a F-17 deletou `FileListing.kt`
+> levando junto a data class `ListedFile`, usada de verdade por
+> `AnyDirectoryAccess`/`BridgeCommandExecutor` — compilação
+> Kotlin falhava. Restaurada só a data class em
+> `AnyDirectoryAccess.kt` (definição exata), `FileListing`
+> continua deletada, e `test_review_types.py` (11/11) impede a
+> regressão. Cliente `send` agora ecoa `transfer_id` no ack.
+
+## [Unreleased] — Revisão adversarial serviço/notificações/reconexão (2026-12-13)
+
+> Correções da revisão profunda pré-build, frente
+> serviço/notificações/reconexão, reproduzidas antes
+> (`test_notifications_reconnect.py` 33/33,
+> `test_p1_timers_snapshot.py` 88/88, `test_outbound_queue.py`
+> 62/62). (1) Volta da rede após `onLost` (modo avião) não
+> forçava reconexão — `previous == null` era tratado como
+> registro inicial; flag `networkLost` + posts conferem cliente
+> capturado/instância viva. (2) Descarga em andamento escapava
+> da limpeza da fila (peer-offline/expiração/revogação):
+> geração de limpeza confere antes de enviar/devolver.
+> (3) Comando enfileirado executava após revogação sob a chave
+> nova; hash capturado na recepção e conferido na execução.
+> (4) Ack espúrio/atrasado declarava sucesso do send (faixa +
+> já enviado + `transfer_id` opcional) e bloco curto virava
+> buraco com `send-done` (`filled != expectedBytes`).
+> (5) Rate limit na recepção agregado (F-08) + fila de comandos
+> limitada a 32. (6) Cifrar+enviar sob lock (ordem de seq) e
+> teto de cifra registra/pede época nova. (7) Notificação:
+> `SINGLE_TOP` (toque não recria a tela), persistente
+> ongoing/onlyAlertOnce, aviso só na transição online, alarme
+> de reinício com fallback inexato sem permissão exata.
+> (8) `WatchId` cai para prefs comuns se a leitura cifrada
+> falhar; `PairingStore` com lock estático; redação do
+> Histórico/snapshot cobre pasta com espaço, newline e
+> sequência com cara de chave; instruções `version` 8.
+> Kotlin não compilou na VM; CI + aparelho decidem.
+
+## [Unreleased] — Revisão adversarial protocolo/cripto/cliente (2026-12-13)
+
+> Correções da revisão profunda pré-build, frente
+> protocolo/cripto/cliente, cada uma reproduzida antes
+> (`test_review_protocol.py` 17/17; regressões 53/53, 11/11,
+> 21/21). (1) `recv_obj` derrubava o cliente com exceção crua
+> diante de blob malformado do relay (sem `data`, não-string,
+> base64 inválido) ou inner não-JSON/não-dict; agora pula o blob
+> e entrega o próximo válido, com teto de caracteres antes de
+> decodificar. (2) Pin anti-downgrade ligava antes de a época v3
+> ser aceita: troca v3 recusada envenenava o pin e prendia o
+> canal; agora só liga na época instalada (Python + Kotlin).
+> (3) Legado v2: época com a chave negada (-P, mesmo X) derivava
+> as mesmas chaves e zerava contadores — envelope antigo
+> reexecutava; fingerprint legado agora é sobre a coordenada X.
+> (4) Razão de erro/fechamento do relay era ecoada verbatim na
+> exceção (relay hostil podia embutir o token no log); só razões
+> conhecidas do Worker são ecoadas. (5) `versions` da troca v3
+> restritas a {2,3}. Clientes imprimem a versão E2E realmente
+> negociada. Kotlin não compilou na VM; CI + aparelho decidem.
+
+## [Unreleased] — Revisão adversarial UI/manifest/instruções/organização (2026-12-13)
+
+> Correções da revisão profunda pré-build, frente
+> UI/manifest/instruções/organização. Organização (P2-5): pacing
+> era por item e cada item emite 2–3 comandos — estourava o rate
+> limit do app (20/10 s) e os moves voltavam `rate_limited` a
+> partir do ~10º arquivo; agora o espaçamento é por comando no
+> `RelayExecutor`. Progresso vinculado ao hash do plano e origem
+> recriada não é pulada; listagem do celular com erro/incompleta
+> levanta em vez de gerar plano parcial silencioso; categoria/
+> legado com traversal, palavra-chave vazia e regex inválida
+> recusados; companheiro só do mesmo diretório; subpastas
+> sinalizadas no plano; CLI recusa plano local/celular trocado.
+> UI: legenda do ID de monitoramento e instruções v8 honestas
+> (sondagem de presença, protocolo v3, galeria dentro do alcance),
+> chave não selecionável (cópia por seleção furava o clipboard
+> sensível), status não mente após auto-ocultar, permissão de
+> notificações pedida uma vez só, validade inclui 6 horas.
+> Manifest: `READ_MEDIA_*` mortas removidas (nunca pedidas, sem
+> MediaStore). Prova: `test_review_ui.py` 31/31 + regressões
+> 47/47, 5/5. Kotlin não compilou na VM; CI + aparelho decidem
+> (checklist §13).
+
+## [Unreleased] — Revisão adversarial transferências/Drive/audit (2026-12-13)
+
+> Correções da revisão profunda pré-build, frente
+> transferências/Drive/guardas/audit. (1) Agregador F-08 perdia o
+> contador de janela vencida sem varredura quando um evento novo
+> chegava antes do resumo (categorias com janelas desencontradas):
+> resumos pendentes agora aguardam o poll. (2) Audit: `entries`
+> corrompido ou apagado (`[]` com âncora) era recomeçado em
+> silêncio pelo próximo `log()` e a verificação passava limpa —
+> agora o raw fica preservado (teto 64 KB) e a cadeia abre com
+> `audit_chain_corrupt`. Âncora só avança após `commit()` das
+> entradas confirmado (falha de disco não vira acusação falsa de
+> adulteração); cofre da âncora em cache em vez de reabrir o
+> Keystore 2× por entrada. (3) DriveUpload fecha o stream de
+> leitura (`use{}`) nos dois caminhos e lê o tamanho uma vez só.
+> (4) FolderGrantStore.remove não trava mais se a permissão SAF
+> já tiver sido liberada. (5) Registro do signOut do Drive fora
+> da main thread. Prova: `test_review_transfers.py` 18/18 (falhava
+> antes) + regressões 70/70 e 5/5. Kotlin só compila na CI.
+
 ## [Unreleased] — Notificações e reconexão (defeitos do aparelho, 2026-12-13)
 
 > Sobre a Fase B, mesma build futura. (1) Nenhuma notificação

@@ -8,7 +8,8 @@ going. A file whose result is unknown after a drop is reported as
 UNKNOWN (verify it in Drive before retrying, so it is not uploaded
 twice). Prints progress and a final summary. Exits 0 only when every
 file uploaded.
-Commands travel E2E-encrypted (protocol v2, see muse_relay_e2e.py).
+Commands travel E2E-encrypted (protocol v3, legacy v2 only
+with the #194 app in transition; see muse_relay_e2e.py).
 """
 import json, sys, time
 import websocket
@@ -24,7 +25,8 @@ def connect():
     global conn
     conn = RelayConnection(TOKEN)
     conn.connect()
-    print("hello -> hello-ok (E2E v2)", flush=True)
+    print("hello -> hello-ok (E2E v%d)"
+          % conn.e2e.negotiated_version, flush=True)
 
 connect()
 

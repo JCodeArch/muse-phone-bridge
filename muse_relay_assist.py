@@ -5,7 +5,8 @@ Protocolo (combinado com a Frente A, lado Android; ver
 docs/REMOTE_ASSISTANCE_SECURITY.md §3.4):
 - A sessao so comeca com um toque do Jonathas no celular (aba Ajuda).
   Nenhum comando remoto inicia sessao. Quando ela comeca, o app envia
-  via relay um JSON cifrado (E2E v2, ver muse_relay_e2e.py):
+  via relay um JSON cifrado (E2E v3, legado v2 só com a
+  #194 na transição; ver muse_relay_e2e.py):
       {"cmd": "assist-start", "session_id": "<hex 128 bits>",
        "goal": "<texto>", "expires_in_s": 900}
   Este script espera o assist-start por ate 120 s.
@@ -459,7 +460,8 @@ def main(argv):
     except Exception as exc:
         print("ERRO ao conectar ao relay: %s" % exc)
         return 1
-    print("conectado ao relay (E2E v2)")
+    print("conectado ao relay (E2E v%d)"
+          % conn.e2e.negotiated_version)
     try:
         start = wait_for_assist_start(conn)
     except (TimeoutError, SessionEndedError, PeerOfflineError) as exc:

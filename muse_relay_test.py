@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Muse-side relay test client. Token comes from stdin (never stored).
 Usage: printf %s "$CHAVE" | python3 muse_relay_test.py list /storage/emulated/0
-Commands travel E2E-encrypted (protocol v2, see muse_relay_e2e.py).
+Commands travel E2E-encrypted (protocol v3, legacy v2 only
+with the #194 app in transition; see muse_relay_e2e.py).
 """
 import json, sys, time
 from muse_relay_e2e import RelayConnection
@@ -11,7 +12,8 @@ CMD = sys.argv[1]
 
 conn = RelayConnection(TOKEN)
 conn.connect()
-print("hello -> hello-ok (E2E v2)")
+print("hello -> hello-ok (E2E v%d)"
+      % conn.e2e.negotiated_version)
 if CMD == "move":
     SRC, DEST = sys.argv[2], sys.argv[3]
     obj = {"cmd": "move", "src": SRC, "dest": DEST}

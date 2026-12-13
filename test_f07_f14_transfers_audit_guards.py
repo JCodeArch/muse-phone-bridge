@@ -372,7 +372,7 @@ check("fonte: assist usa a mesma cadeia assinada",
       "AuditChain.mac" in assist_audit
       and "AuditChain.anchorOk" in assist_audit)
 check("fonte: rate_limited saneado",
-      'audit("rate_limited", "cmd=${safeCmd(action)}")' in relay)
+      '"cmd=${safeCmd(receivedAction)}"' in relay)
 
 # nome reduzido + redação do Histórico
 def reduced(path):

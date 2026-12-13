@@ -48,6 +48,9 @@ que casar vence:
 - Sem categoria: vai para "A revisar" no plano (não é chute).
 - Duplicados (mesmo nome e tamanho em caminhos diferentes) e
   arquivos grandes são SINALIZADOS no plano; nada é apagado.
+- Subpastas não são organizadas por dentro (no celular a listagem
+  é de um nível só; --local --recursivo inclui): elas aparecem em
+  "subpastas_ignoradas" no plano, para a aprovação saber disso.
 
 Compatibilidade SNES: o formato antigo de plano
 ([{"arquivo": ..., "categoria": ...}]) ainda é aceito em
@@ -79,6 +82,35 @@ def _stem(name):
     return os.path.splitext(name)[0].lower()
 
 
+def _validate_segment(value, what):
+    """Nome de pasta/arquivo de um segmento só: sem separador nem
+    "..", para categoria/legado nunca escaparem da pasta base."""
+    if not isinstance(value, str) or not value.strip() \
+            or value in (".", "..") or "/" in value or "\\" in value:
+        raise ValueError("%s inválido: %r (um nome só, sem caminho)"
+                         % (what, value))
+    return value
+
+
+def _validate_rules(rules):
+    _validate_segment(rules.get("pasta_revisao", DEFAULT_REVIEW_FOLDER),
+                      "pasta_revisao")
+    for cat in rules.get("categorias", []):
+        _validate_segment(cat.get("nome"), "nome de categoria")
+        for field in ("palavras_chave", "conteudo_contem"):
+            for kw in cat.get(field, []):
+                if not isinstance(kw, str) or not kw.strip():
+                    raise ValueError(
+                        "%s vazio na categoria %r casaria com tudo"
+                        % (field, cat.get("nome")))
+        for pat in cat.get("padroes", []):
+            try:
+                re.compile(pat)
+            except re.error as e:
+                raise ValueError("padrão inválido %r na categoria %r: %s"
+                                 % (pat, cat.get("nome"), e))
+
+
 def classify(entry, rules):
     """(categoria, motivo) da primeira regra que casar, ou (None, motivo)."""
     name = _entry_name(entry)
@@ -92,7 +124,8 @@ def classify(entry, rules):
         for pat in cat.get("padroes", []):
             if re.search(pat, name):
                 return cat["nome"], "padrão %r no nome" % pat
-        if ext and ext in [e.lower() for e in cat.get("extensoes", [])]:
+        if ext and ext in [(e if e.startswith(".") else "." + e).lower()
+                           for e in cat.get("extensoes", [])]:
             return cat["nome"], "extensão %s" % ext
         for kw in cat.get("conteudo_contem", []):
             if sample and kw.lower() in sample:
@@ -108,10 +141,17 @@ def build_plan(entries, base, rules, existing_paths=()):
     existing_paths: caminhos relativos que já existem na base
     (para nunca planejar por cima de algo existente).
     """
+    _validate_rules(rules)
     base = base.rstrip("/")
     review = rules.get("pasta_revisao", DEFAULT_REVIEW_FOLDER)
     large_limit = int(rules.get("tamanho_grande_bytes", DEFAULT_LARGE_BYTES))
     files = [e for e in entries if not e.get("pasta")]
+    # Subpastas não são organizadas por dentro (no celular a listagem
+    # é de um nível só): sinalizadas no plano, nunca silêncio.
+    subfolders = sorted(e["caminho"] for e in entries if e.get("pasta"))
+    for e in files:
+        if e["caminho"].startswith("/") or ".." in e["caminho"].split("/"):
+            raise ValueError("caminho fora da pasta base: %r" % e["caminho"])
 
     classified = {e["caminho"]: classify(e, rules) for e in files}
     # Companheiros: mesmo nome-base de um arquivo classificado herda
@@ -121,11 +161,15 @@ def build_plan(entries, base, rules, existing_paths=()):
     for e in files:
         cat, _ = classified[e["caminho"]]
         if cat:
-            by_stem.setdefault(_stem(_entry_name(e)), set()).add(cat)
+            # Companheiro é do MESMO diretório (jogo + save lado a
+            # lado); homônimo em outra pasta não herda nada.
+            key = (os.path.dirname(e["caminho"]), _stem(_entry_name(e)))
+            by_stem.setdefault(key, set()).add(cat)
     for e in files:
         cat, _ = classified[e["caminho"]]
         if not cat:
-            cats = by_stem.get(_stem(_entry_name(e)), set())
+            key = (os.path.dirname(e["caminho"]), _stem(_entry_name(e)))
+            cats = by_stem.get(key, set())
             if len(cats) == 1:
                 classified[e["caminho"]] = (
                     next(iter(cats)), "companheiro de arquivo classificado")
@@ -187,12 +231,14 @@ def build_plan(entries, base, rules, existing_paths=()):
         "a_revisar": [m["origem"] for m in review_moves],
         "duplicados": duplicates,
         "arquivos_grandes": large,
+        "subpastas_ignoradas": subfolders,
         "resumo": {
             "total": len(moves) + len(review_moves),
             "classificados": len(moves),
             "a_revisar": len(review_moves),
             "duplicados_sinalizados": len(duplicates),
             "grandes_sinalizados": len(large),
+            "subpastas_ignoradas": len(subfolders),
         },
         "aprovacao": None,
     }
@@ -231,6 +277,9 @@ def check_approval(plan):
 
 def legacy_snes_plan(rows, base=SNES_BASE):
     """Converte o plano antigo do SNES ([{arquivo, categoria}])."""
+    for row in rows:
+        _validate_segment(row.get("arquivo"), "arquivo do plano legado")
+        _validate_segment(row.get("categoria"), "categoria do plano legado")
     moves = [{
         "origem": base + "/" + row["arquivo"],
         "destino": base + "/" + row["categoria"] + "/" + row["arquivo"],
@@ -262,7 +311,12 @@ class LocalExecutor:
     pacing = 0
 
     def mkdir(self, path):
-        os.makedirs(path, exist_ok=True)
+        try:
+            os.makedirs(path, exist_ok=True)
+        except OSError as e:
+            # Ex.: já existe um ARQUIVO com o nome da categoria.
+            # Falha registrada, não crash da execução inteira.
+            return False, str(e)
         return True, None
 
     def exists(self, path):
@@ -273,8 +327,11 @@ class LocalExecutor:
             return False, "destination exists"
         if not os.path.lexists(src):
             return False, "source does not exist"
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.rename(src, dest)
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.rename(src, dest)
+        except OSError as e:
+            return False, str(e)
         return True, None
 
 
@@ -288,13 +345,18 @@ class RelayExecutor:
     O move do app nunca sobrescreve destino existente.
     """
 
-    pacing = 0.6  # limite do app: 20 comandos / 10 s
+    # Intervalo mínimo entre COMANDOS (não entre itens): o limite
+    # do app é 20 comandos/10 s e cada item emite 2–3 comandos
+    # (exists + move), então espaçar só por item estourava o limite
+    # e os moves voltavam "rate_limited" a partir do ~10º arquivo.
+    pacing = 0.55
 
     def __init__(self, token):
         from muse_relay_e2e import RelayConnection  # import preguiçoso
         self._conn_cls = RelayConnection
         self._token = token
         self.conn = None
+        self._last_cmd_at = 0.0
 
     def _connect(self):
         for attempt in range(1, 4):
@@ -332,7 +394,11 @@ class RelayExecutor:
             return None, "celular offline"
         err = None
         for attempt in range(1, 4):
+            wait = self.pacing - (time.time() - self._last_cmd_at)
+            if wait > 0:
+                time.sleep(wait)
             try:
+                self._last_cmd_at = time.time()
                 self.conn.send(obj)
                 res, err = self._wait(cmd, key)
             except PeerOfflineError:
@@ -378,6 +444,11 @@ class RelayExecutor:
         res, err = self._run({"cmd": "count", "path": base}, "count")
         if res is None:
             raise RuntimeError(err or "sem resposta no count")
+        if res.get("error"):
+            # Erro do app (rate_limited, caminho recusado...) não é
+            # "pasta vazia": plano gerado de listagem incompleta
+            # seria aprovado como se fosse a pasta inteira.
+            raise RuntimeError("count recusado pelo app: %s" % res["error"])
         total = int(res.get("count") or 0)
         entries, offset = [], 0
         while offset < total:
@@ -385,11 +456,16 @@ class RelayExecutor:
                 {"cmd": "list", "path": base, "offset": offset}, "list")
             if res is None:
                 raise RuntimeError(err or "sem resposta no list")
+            if res.get("error"):
+                raise RuntimeError(
+                    "list recusado pelo app: %s" % res["error"])
             # Contrato do app: {"files": [{"name","isFolder","size"}],
             # "count": total, "offset": n} (RelayService, cmd list).
             page = res.get("files") or []
             if not page:
-                break
+                raise RuntimeError(
+                    "listagem incompleta: %d de %d itens"
+                    % (offset, total))
             for item in page:
                 entries.append({
                     "caminho": item["name"],
@@ -420,6 +496,11 @@ def execute_plan(plan, executor, progress_path=None, log=print):
     if error:
         raise ValueError(error)
 
+    # Progresso vale só para ESTE plano (hash): reusar o arquivo de
+    # progresso de outro plano não pode pular movimentos. Registros
+    # antigos sem hash são ignorados — o "já estava no destino"
+    # abaixo cobre o resume deles conferindo o estado real.
+    this_hash = plan_hash(plan)
     done = set()
     if progress_path and os.path.exists(progress_path):
         with open(progress_path, encoding="utf-8") as f:
@@ -428,7 +509,8 @@ def execute_plan(plan, executor, progress_path=None, log=print):
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if e.get("ok") and e.get("op") == "move":
+                if e.get("ok") and e.get("op") == "move" \
+                        and e.get("plano_hash") == this_hash:
                     done.add((e.get("origem"), e.get("destino")))
 
     def record(op, origem, destino, ok, error=None):
@@ -436,7 +518,8 @@ def execute_plan(plan, executor, progress_path=None, log=print):
             with open(progress_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(
                     {"op": op, "origem": origem, "destino": destino,
-                     "ok": ok, "error": error, "ts": int(time.time())},
+                     "ok": ok, "error": error, "ts": int(time.time()),
+                     "plano_hash": this_hash},
                     ensure_ascii=False) + "\n")
 
     folders = []
@@ -449,8 +532,6 @@ def execute_plan(plan, executor, progress_path=None, log=print):
         record("mkdir", None, folder, ok, err)
         if not ok:
             log("mkdir %s FALHOU: %s" % (folder, err))
-        if executor.pacing:
-            time.sleep(executor.pacing)
 
     moved = failed = 0
     failures = []
@@ -459,9 +540,12 @@ def execute_plan(plan, executor, progress_path=None, log=print):
         src, dest = m["origem"], m["destino"]
         if src == dest:
             continue  # colisão sinalizada no plano: fica onde está
-        if (src, dest) in done:
+        if (src, dest) in done and not executor.exists(src):
             moved += 1
             continue
+        # Se a origem existe de novo (arquivo recriado depois da
+        # execução anterior), o progresso não pula: cai no fluxo
+        # normal e o resultado é o real (move ou falha registrada).
         if executor.exists(dest) and not executor.exists(src):
             # Já movido numa execução anterior (resultado perdido).
             record("move", src, dest, True, "já estava no destino")
@@ -477,8 +561,6 @@ def execute_plan(plan, executor, progress_path=None, log=print):
             log("FALHOU move %s: %s" % (src, err))
         if i % 25 == 0 or i == total:
             log("... %d/%d processados" % (i, total))
-        if executor.pacing:
-            time.sleep(executor.pacing)
     return moved, failed, failures
 
 
@@ -562,6 +644,9 @@ def main(argv=None):
         with open(args.regras, encoding="utf-8") as f:
             rules = json.load(f)
         if args.local:
+            if not os.path.isdir(args.pasta):
+                print("ERRO: pasta local não existe: %s" % args.pasta)
+                return 2
             entries = _local_entries(args.pasta, args.recursivo)
             existing = _existing_rel_paths(args.pasta, entries)
         else:
@@ -571,7 +656,11 @@ def main(argv=None):
             finally:
                 executor.close()
             existing = [e["caminho"] for e in entries]
-        plan = build_plan(entries, args.pasta, rules, existing)
+        try:
+            plan = build_plan(entries, args.pasta, rules, existing)
+        except ValueError as e:
+            print("ERRO nas regras/plano: %s" % e)
+            return 2
         with open(args.saida, "w", encoding="utf-8") as f:
             json.dump(plan, f, ensure_ascii=False, indent=2)
         print("Plano gravado em %s: %s" % (args.saida, plan["resumo"]))
@@ -580,12 +669,19 @@ def main(argv=None):
         if plan["arquivos_grandes"]:
             print("Arquivos grandes sinalizados: %d"
                   % len(plan["arquivos_grandes"]))
+        if plan["subpastas_ignoradas"]:
+            print("Subpastas NÃO organizadas por dentro: %s"
+                  % ", ".join(plan["subpastas_ignoradas"]))
         print("Nada foi movido. Mostre o plano, espere a aprovação e "
               "rode: aprovar %s" % args.saida)
         return 0
 
     if args.cmd == "aprovar":
-        plan = load_plan(args.plano)
+        try:
+            plan = load_plan(args.plano)
+        except ValueError as e:
+            print("ERRO no plano: %s" % e)
+            return 2
         approve_plan(plan)
         with open(args.plano, "w", encoding="utf-8") as f:
             json.dump(plan, f, ensure_ascii=False, indent=2)
@@ -594,10 +690,25 @@ def main(argv=None):
         return 0
 
     if args.cmd == "executar":
-        plan = load_plan(args.plano)
+        try:
+            plan = load_plan(args.plano)
+        except ValueError as e:
+            print("ERRO no plano: %s" % e)
+            return 2
         error = check_approval(plan)
         if error:
             print("RECUSADO: %s" % error)
+            return 4
+        # Plano do celular executado --local (ou o contrário) só
+        # produziria falhas/caminhos errados nesta máquina.
+        phone_plan = plan["base"].startswith("/storage/")
+        if args.local and phone_plan:
+            print("RECUSADO: plano é de pasta do celular (%s); "
+                  "execute sem --local." % plan["base"])
+            return 4
+        if not args.local and not phone_plan:
+            print("RECUSADO: plano é de pasta local (%s); "
+                  "execute com --local." % plan["base"])
             return 4
         progress = args.progresso or (args.plano + ".progresso.jsonl")
         executor = LocalExecutor() if args.local \
