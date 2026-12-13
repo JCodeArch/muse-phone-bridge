@@ -478,3 +478,79 @@ celular real com a build nova instalada (conferir a versão no
       compartilhamento." Repetir com o Muse desconectado e com
       uma sessão de ajuda ativa: os campos mudam de acordo e o
       objetivo continua ausente. — ⏳ pendente — celular real
+
+## 13. Segurança Fase B (F-03…F-17, P2-5 — build pós-#194, 2026-12-13)
+
+Pré-requisito: #194 instalada e provada (§§10–12) antes desta
+build. Registrar versão/build do "Sobre o app" em cada resultado.
+
+- [ ] **Protocolo v3 (F-03/F-04):** conectar com cliente novo;
+      Histórico/auditoria mostram "protocolo v3". Repetir com
+      cliente antigo (pré-Fase B): canal estabelece como legado
+      v2 explícito na auditoria e comandos respondem. — ⏳ pendente
+- [ ] **Send grande (F-09):** enviar arquivo ≥ 200 MB; memória do
+      app não estoura, progresso anda, arquivo chega íntegro
+      (tamanho/hash conferidos). Matar o cliente no meio: em
+      ≤ ~30 s o app registra erro de prazo e o próximo comando
+      responde (fila não trava). — ⏳ pendente
+- [ ] **Expiração no meio (F-10):** chave com validade curta;
+      iniciar upload ao Drive e deixar expirar no meio: upload
+      aborta com registro, nada novo aparece na pasta do Drive
+      (ou o registro diz honestamente para conferir). Repetir
+      revogando o pareamento durante um send. — ⏳ pendente
+- [ ] **Auditoria (F-07):** snapshot mostra "cadeia íntegra: sim"
+      nas duas auditorias após comandos de arquivo; Histórico sem
+      caminho completo (só "…/nome") e sem e-mail. — ⏳ pendente
+- [ ] **Inundação (F-08):** cliente de teste mandando blobs
+      inválidos em rajada: Histórico ganha 1 linha + resumo por
+      minuto ("Repetições ignoradas: N …"), snapshot mostra o
+      total resumido; comando legítimo depois responde. — ⏳ pendente
+- [ ] **Guardas (F-12):** `list`/`send` em `Android/data` e
+      `Android/obb` recusados; ROMs em pasta própria e
+      `Android/media` continuam acessíveis. — ⏳ pendente
+- [ ] **Drive/Wi-Fi (F-14):** upload com Wi-Fi desligado no meio
+      (só dados móveis, sem permissão): aborta com registro;
+      pasta de destino inválida recusada antes de enviar;
+      desconectar o Drive revoga (conferir permissões da conta).
+      — ⏳ pendente
+- [ ] **Token/QR (F-11):** aba Chave abre sem QR visível; mostrar
+      exige toque, ocultar apaga; trocar de aba/sair da tela
+      oculta chave e QR; copiar a chave não mostra o conteúdo na
+      prévia do clipboard (Android 13+). — ⏳ pendente
+- [ ] **watch_id (F-15):** Início mostra o ID oculto; mostrar/
+      copiar por toque; watcher continua detectando presença com
+      o mesmo ID após atualizar o app (migração preserva). Trocar
+      o ID: presença antiga para, nova funciona após Reconectar e
+      atualizar o monitoramento. — ⏳ pendente
+- [ ] **UI honesta (F-05):** "O que o Muse pode fazer" e aba
+      Arquivos dizem o alcance real (armazenamento compartilhado
+      inteiro com acesso liberado; pastas escolhidas são atalhos,
+      não limite; sem confirmação por comando no celular) e as
+      abas continuam sem rolagem. — ⏳ pendente
+- [ ] **Organização generalizada (P2-5):** pasta de teste com
+      arquivos mistos: plano apresentado sem mover nada; executar
+      sem aprovar recusa; aprovar e executar move conforme o
+      plano, inclassificável em "A revisar", nada sobrescrito.
+      — ⏳ pendente
+- [ ] **Notificação abre o app (2026-12-13):** tocar na
+      notificação fixa abre o Muse Bridge; idem aviso de
+      conexão e de upload concluído/falhou (toque dispensa o
+      aviso, a fixa continua). Na sessão de assistência, tocar
+      abre o app e o botão PARAR encerra. — ⏳ pendente
+- [ ] **Modo avião (R6, defeito de 2026-12-13):** com o Muse
+      conectado, ligar o modo avião: em segundos a tela sai de
+      "Conectado" (rede perdida registrada no Histórico).
+      Desligar o modo avião no Wi-Fi: reconecta sozinho em
+      poucos segundos, sem tocar em Reconectar, e o próximo
+      comando responde. Repetir Wi-Fi↔dados móveis. — ⏳ pendente
+- [ ] **Reconectar manual:** com o app conectado, tocar em
+      Reconectar: Histórico registra "Reconectar manual" e o
+      status volta a conectado/aguardando em segundos; repetir
+      logo após sair do modo avião (socket half-open) — não pode
+      ficar inerte. — ⏳ pendente
+- [ ] **Aviso de conexão:** Muse conecta com o app em segundo
+      plano: aviso "O Muse conectou ao app." aparece de forma
+      perceptível (canal Avisos do Muse). Negar a permissão de
+      notificações: a tela inicial mostra "Avisos desligados…"
+      junto do detalhe, sem diálogo repetido; conceder faz a
+      linha sumir e o aviso voltar. — ⏳ pendente
