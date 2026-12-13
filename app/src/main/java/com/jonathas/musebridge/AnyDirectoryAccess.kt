@@ -5,6 +5,21 @@ import android.os.Environment
 import java.io.File
 
 /**
+ * One entry of a directory listing: name, size and last-modified —
+ * no content leaves the phone through this type. (Lived in
+ * FileListing.kt, deleted as dead code in F-17; the data class is
+ * very much alive — AnyDirectoryAccess and BridgeCommandExecutor
+ * return it — so it lives here now. Deleting it broke the build.)
+ */
+data class ListedFile(
+    val name: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val uri: String,
+    val isFolder: Boolean
+)
+
+/**
  * Any-directory access (V2 permission model).
  *
  * When the user grants "All files access" in Android Settings, the app

@@ -464,7 +464,7 @@ class CryptoChannel {
                     versionList.add(item)
                 }
                 if (versionList.isEmpty() || 3 !in versionList ||
-                    (versionList.maxOrNull() ?: 0) > 3 ||
+                    versionList.any { it != 2 && it != 3 } ||
                     versionList.toSet().size != versionList.size
                 ) {
                     return reject("versions")
@@ -482,9 +482,12 @@ class CryptoChannel {
                 ) {
                     return reject("hmac")
                 }
-                // Anúncio v3 autenticado: daqui em diante, troca v2
-                // deste par é downgrade e é recusada.
-                peerAnnouncedV3 = true
+                // O pin anti-downgrade só liga quando a época v3
+                // é ACEITA (instalação abaixo): troca autenticada
+                // mas recusada (replay de época antiga, ponto
+                // inválido, teto) não pode envenenar o pin e
+                // prender o canal recusando o re-handshake
+                // legítimo seguinte.
                 nonce = peerNonce
                 fingerprint = b64encode(
                     sha256(
@@ -516,13 +519,24 @@ class CryptoChannel {
                     return reject("hmac")
                 }
                 nonce = null
+                // Fingerprint legado sobre a coordenada X, não
+                // sobre a pub inteira: o ponto negado -P tem o
+                // mesmo X, deriva o mesmo segredo ECDH e as mesmas
+                // chaves legadas — com fingerprint distinto ele
+                // zeraria os contadores com as mesmas chaves e o
+                // envelope antigo reexecutaria (F-03). P e -P são
+                // a mesma época legada (duplicate). No v3 o
+                // transcript inclui a pub inteira e separa.
                 fingerprint = b64encode(
                     sha256(
                         frame(
                             "muse-bridge-epoch-v2"
                                 .toByteArray(Charsets.UTF_8),
                             PEER_ROLE.toByteArray(Charsets.UTF_8),
-                            pub
+                            pub.copyOfRange(
+                                P256_SPKI_PREFIX.size,
+                                P256_SPKI_PREFIX.size + 32
+                            )
                         )
                     ).copyOfRange(0, 16)
                 )
@@ -584,6 +598,11 @@ class CryptoChannel {
                 seenEpochs.add(fingerprint)
                 currentEpoch = fingerprint
                 negotiatedVersion = version
+                // Época v3 aceita: daqui em diante, troca v2
+                // deste par é downgrade e é recusada.
+                if (version == PROTOCOL_VERSION) {
+                    peerAnnouncedV3 = true
+                }
                 ready = true
                 lastRejectReason = null
                 lastCompleteWasDuplicate = false

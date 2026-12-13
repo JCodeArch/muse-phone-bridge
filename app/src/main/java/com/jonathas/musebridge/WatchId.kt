@@ -50,28 +50,47 @@ object WatchId {
             null
         }
 
+    /** ID nas prefs comuns (fallback): o existente ou um novo. */
+    private fun legacyId(context: Context): String {
+        val legacy = context.getSharedPreferences(
+            LEGACY_PREFS, Context.MODE_PRIVATE
+        )
+        return legacy.getString(KEY, null)?.takeIf { it.isNotBlank() }
+            ?: run {
+                val fresh = UUID.randomUUID().toString()
+                legacy.edit().putString(KEY, fresh).apply()
+                fresh
+            }
+    }
+
     @Synchronized
     fun get(context: Context): String {
         val legacy = context.getSharedPreferences(
             LEGACY_PREFS, Context.MODE_PRIVATE
         )
         val encrypted = encryptedPrefs(context)
-        if (encrypted == null) {
-            // Fallback documentado acima: sem prefs criptografadas,
-            // o comportamento é o antigo (prefs comuns).
-            return legacy.getString(KEY, null) ?: run {
-                val fresh = UUID.randomUUID().toString()
-                legacy.edit().putString(KEY, fresh).apply()
-                fresh
-            }
+            ?: return legacyId(context)
+        // A abertura pode funcionar e a LEITURA falhar (keyset
+        // corrompido/restaurado, chave do Keystore invalidada):
+        // EncryptedSharedPreferences lança no getString, não só no
+        // create. Sem este catch, o connect() quebrava na montagem
+        // do cliente — presença é acessória, nunca pode derrubar a
+        // conexão. Cai para as prefs comuns (ID novo se o antigo já
+        // tinha migrado; o watcher precisa do ID novo nesse caso).
+        return try {
+            encrypted.getString(KEY, null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+            // Migração sem trocar o ID: watcher configurado não quebra.
+            val migrated = legacy.getString(KEY, null)
+                ?.takeIf { it.isNotBlank() }
+            val id = migrated ?: UUID.randomUUID().toString()
+            encrypted.edit().putString(KEY, id).apply()
+            if (migrated != null) legacy.edit().remove(KEY).apply()
+            id
+        } catch (_: Exception) {
+            legacyId(context)
         }
-        encrypted.getString(KEY, null)?.let { return it }
-        // Migração sem trocar o ID: watcher configurado não quebra.
-        val migrated = legacy.getString(KEY, null)
-        val id = migrated ?: UUID.randomUUID().toString()
-        encrypted.edit().putString(KEY, id).apply()
-        if (migrated != null) legacy.edit().remove(KEY).apply()
-        return id
     }
 
     /** Gera um ID novo (rotação manual, F-15). Vale a partir do
@@ -84,10 +103,16 @@ object WatchId {
             LEGACY_PREFS, Context.MODE_PRIVATE
         )
         val encrypted = encryptedPrefs(context)
-        if (encrypted != null) {
-            encrypted.edit().putString(KEY, fresh).apply()
-            legacy.edit().remove(KEY).apply()
-        } else {
+        try {
+            if (encrypted != null) {
+                encrypted.edit().putString(KEY, fresh).apply()
+                legacy.edit().remove(KEY).apply()
+            } else {
+                legacy.edit().putString(KEY, fresh).apply()
+            }
+        } catch (_: Exception) {
+            // Escrita cifrada falhou: o ID novo vai para as prefs
+            // comuns para a rotação valer mesmo assim.
             legacy.edit().putString(KEY, fresh).apply()
         }
         return fresh

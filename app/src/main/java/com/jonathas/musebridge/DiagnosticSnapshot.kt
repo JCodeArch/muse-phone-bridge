@@ -182,9 +182,14 @@ object DiagnosticSnapshot {
     )
     private val url = Regex("(?i)https?://\\S+")
     private val email = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+    // Segmentos não-finais aceitam espaço dentro do nome da pasta
+    // ("Minha Pasta/…") e no fim ("Emulador /Roms/…"): sem isso a
+    // regex parava no espaço e o resto da árvore vazava. O
+    // lookahead (?=/) impede engolir a frase depois do caminho.
     private val absolutePath = Regex(
         "/(?:storage|sdcard|data|mnt|system|proc|dev|etc|var|home|root|emulated)" +
-            "(?:/[^\\s(),;\"']+)+"
+            "(?:/[^\\s(),;\"'/]+(?: [^\\s(),;\"'/]+)* ?(?=/))*" +
+            "(?:/[^\\s(),;\"'/]+)?"
     )
     private val contentUri = Regex("content://\\S+")
     private val relativePath = Regex(
@@ -316,12 +321,19 @@ object DiagnosticSnapshot {
                     humanDuration(connection.statusAgeMs)
             )
         }
+        // Sem serviço neste processo, os três fatos são o padrão
+        // falso do espelho, não medição: dizer "não" ao lado de um
+        // status gravado "connected" seria contradição. Desconhecido
+        // é a verdade (o status gravado acima continua valendo).
+        fun fact(value: Boolean): String =
+            if (connection.serviceRunning) yesNo(value)
+            else "desconhecido (serviço não rodou neste processo)"
         out.appendLine(
-            "Socket com o servidor: ${yesNo(connection.serverConnected)}"
+            "Socket com o servidor: ${fact(connection.serverConnected)}"
         )
-        out.appendLine("Muse na sala: ${yesNo(connection.museOnline)}")
+        out.appendLine("Muse na sala: ${fact(connection.museOnline)}")
         out.appendLine(
-            "Canal criptografado pronto: ${yesNo(connection.channelReady)}"
+            "Canal criptografado pronto: ${fact(connection.channelReady)}"
         )
         out.appendLine(
             "Última troca de chaves completa: " +
@@ -405,7 +417,8 @@ object DiagnosticSnapshot {
         )
         out.appendLine(
             "Acesso a todos os arquivos: ${yesNo(device.allFilesAccess)}; " +
-                "pastas liberadas: ${device.grantedFolderCount}"
+                "pastas escolhidas (atalhos, não são limite de " +
+                "acesso): ${device.grantedFolderCount}"
         )
         out.appendLine(
             "Google Drive conectado: ${yesNo(device.driveConnected)}"

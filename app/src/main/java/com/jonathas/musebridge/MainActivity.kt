@@ -623,12 +623,19 @@ class MainActivity : AppCompatActivity() {
      *  trocar de aba, sair da tela e revogar — segredo visível não
      *  fica esperando na tela. */
     private fun hideSecrets() {
+        val wasShowingKeyOrQr = keyVisible || qrVisible
         if (keyVisible) {
             keyVisible = false
             showKey(masked = true)
         }
         if (qrVisible) setQrVisible(false)
         if (watchIdVisible) setWatchIdVisible(false)
+        if (wasShowingKeyOrQr) {
+            // Sem isto, voltar à aba Chave mostrava "Chave visível"/
+            // "QR code visível" com tudo já oculto (texto mentindo).
+            findViewById<TextView>(R.id.statusText).text =
+                "Chave e QR code ocultos."
+        }
     }
 
     private fun showWhatMuseCanDo() {
@@ -675,7 +682,7 @@ class MainActivity : AppCompatActivity() {
                 "seu nome, e antes de tocar em qualquer lugar mostra um " +
                 "indicador (um círculo com um ponto) onde vai clicar.\n\n" +
                 "A chave de pareamento pode ter validade: na aba Chave você " +
-                "escolhe por quanto tempo o Muse pode acessar (1 hora, 1 dia, " +
+                "escolhe por quanto tempo o Muse pode acessar (1 hora, 6 horas, 1 dia, " +
                 "7 dias, 30 dias ou sem expiração), e vê a contagem regressiva. " +
                 "Quando expira, o acesso é cortado.\n\n" +
                 "O que o Muse nunca faz por este app: sair do " +
@@ -1003,9 +1010,17 @@ class MainActivity : AppCompatActivity() {
         anyDirectoryAccess = AnyDirectoryAccess()
 
         showKey(masked = true)
+        // Permissão de notificações: pede UMA vez (instalação
+        // limpa). Negada, quem avisa é a linha "Avisos desligados"
+        // na Início — sem diálogo a cada abertura do app
+        // (insistência que o texto da tela promete não fazer).
+        val uiPrefs = getSharedPreferences("bridge_prefs", MODE_PRIVATE)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !uiPrefs.getBoolean("notif_permission_requested", false)) {
+            uiPrefs.edit().putBoolean("notif_permission_requested", true)
+                .apply()
             requestNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         startForegroundService(Intent(this, RelayService::class.java))
@@ -1202,9 +1217,16 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.copyKeyButton).setOnClickListener {
             copySensitive("Muse Bridge chave", pairingStore.token())
+            // A marca de sensível só existe no Android 13+; antes
+            // disso o texto não promete o que o sistema não faz.
             findViewById<TextView>(R.id.statusText).text =
-                "Chave copiada (área de transferência marcada como " +
-                "sensível). Cole no chat com o Muse."
+                if (android.os.Build.VERSION.SDK_INT >=
+                    android.os.Build.VERSION_CODES.TIRAMISU)
+                    "Chave copiada (área de transferência marcada " +
+                        "como sensível). Cole no chat com o Muse."
+                else
+                    "Chave copiada. Cole no chat com o Muse e " +
+                        "apague da área de transferência depois."
         }
         // Botão de revogar na aba Chave: pede confirmação, porque a
         // chave atual morre na hora e o Muse perde o acesso até a

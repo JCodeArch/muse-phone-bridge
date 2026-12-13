@@ -28,12 +28,21 @@ class FolderGrantStore(private val context: Context) {
     fun all(): Set<String> = prefs.getStringSet("folders", emptySet()) ?: emptySet()
 
     fun remove(uri: Uri) {
-        context.contentResolver.releasePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION
-        )
+        // Prefs primeiro: releasePersistableUriPermission lança
+        // SecurityException se a permissão não estiver mais
+        // retida (liberada pelo sistema, concessão antiga) e,
+        // lançando antes, a pasta ficava presa na lista para
+        // sempre, com crash a cada tentativa de remover.
         val granted = all().toMutableSet()
         granted.remove(uri.toString())
         prefs.edit().putStringSet("folders", granted).apply()
+        try {
+            context.contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            // Permissão já não retida: nada a liberar.
+        }
     }
 }

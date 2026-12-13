@@ -69,23 +69,25 @@ object DriveAccount {
             .remove(KEY_EMAIL).apply()
         val client = signInClient(appContext)
         client.revokeAccess().addOnCompleteListener { task ->
-            if (task.isSuccessful) {
-                SessionAuditLog.log(appContext, "drive_access_revoked")
-                ActivityLog.log(
-                    appContext,
-                    "Permissão do Google Drive revogada na conta."
-                )
+            // O listener roda na main thread e o registro de
+            // auditoria faz parse de até 1000 entradas + commit()
+            // síncrono: fora da main, para não travar a tela.
+            val auditEvent = if (task.isSuccessful) {
+                "drive_access_revoked"
             } else {
-                SessionAuditLog.log(
-                    appContext, "drive_access_revoke_failed"
-                )
-                ActivityLog.log(
-                    appContext,
-                    "Sessão do Drive encerrada, mas a revogação da " +
-                        "permissão na conta falhou (sem rede?). " +
-                        "Confira em myaccount.google.com/permissions."
-                )
+                "drive_access_revoke_failed"
             }
+            val historyText = if (task.isSuccessful) {
+                "Permissão do Google Drive revogada na conta."
+            } else {
+                "Sessão do Drive encerrada, mas a revogação da " +
+                    "permissão na conta falhou (sem rede?). " +
+                    "Confira em myaccount.google.com/permissions."
+            }
+            Thread {
+                SessionAuditLog.log(appContext, auditEvent)
+                ActivityLog.log(appContext, historyText)
+            }.start()
             client.signOut()
         }
     }

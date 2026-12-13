@@ -65,13 +65,31 @@ object ActivityLog {
 
     private val emailRegex =
         Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}")
-    // O " ?" por segmento cobre pasta com espaço no fim do nome
-    // ("Emulador /Roms/…", caso real do aparelho): sem ele a
-    // regex parava no espaço e o resto da árvore vazava.
-    private val storagePathRegex =
-        Regex("/storage/emulated/0(?:/[^\\s(),;\"'/]+ ?)*")
-    private val otherAbsPathRegex =
-        Regex("/(?:data|sdcard|mnt)/[^\\s(),;\"']+")
+    // Segmentos não-finais aceitam espaço DENTRO do nome da pasta
+    // ("Minha Pasta/…") e espaço no fim ("Emulador /Roms/…", caso
+    // real do aparelho): sem isso a regex parava no espaço e o
+    // resto da árvore vazava ("…/Minha Pasta/segredo.txt"). O
+    // lookahead (?=/) limita os espaços a segmentos que ainda têm
+    // outro segmento depois — a frase após o caminho não é
+    // engolida. O segmento final é o nome do arquivo, sem espaço.
+    private val storagePathRegex = Regex(
+        "/storage/emulated/0" +
+            "(?:/[^\\s(),;\"'/]+(?: [^\\s(),;\"'/]+)* ?(?=/))*" +
+            "(?:/[^\\s(),;\"'/]+)?"
+    )
+    private val otherAbsPathRegex = Regex(
+        "/(?:data|sdcard|mnt)" +
+            "(?:/[^\\s(),;\"'/]+(?: [^\\s(),;\"'/]+)* ?(?=/))*" +
+            "(?:/[^\\s(),;\"'/]+)?"
+    )
+    // UUID (ID de monitoramento/sessão) e sequência longa com cara
+    // de chave (a chave de pareamento tem 43 caracteres): a chave
+    // nunca pode ficar registrada, nem por um chamador descuidado.
+    private val uuidRegex = Regex(
+        "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    )
+    private val longSecretRegex = Regex("[A-Za-z0-9_\\-]{40,}")
+    private val lineBreakRegex = Regex("[\\r\\n\\t\\u2028\\u2029]+")
     // Resto de caminho com espaço numa pasta ("Emulador /Roms/…"):
     // a regex do caminho absoluto para no espaço e sobraria a
     // árvore a partir dali. Sequência com 2+ barras vira nome
@@ -79,9 +97,15 @@ object ActivityLog {
     private val relativePathRegex =
         Regex("(?:[^\\s(),;\"'/]+/){2,}[^\\s(),;\"']*")
 
-    /** Redige caminho completo e e-mail de uma linha livre. */
+    /** Redige caminho completo, e-mail e segredo de uma linha
+     *  livre. Quebra de linha vira espaço: uma entrada do
+     *  Histórico é UMA linha — sem isso, nome de arquivo ou ação
+     *  com "\n" injetava uma linha falsa com cara de registro. */
     fun redact(message: String): String {
-        var text = emailRegex.replace(message, "[e-mail oculto]")
+        var text = lineBreakRegex.replace(message, " ")
+        text = uuidRegex.replace(text, "[id oculto]")
+        text = longSecretRegex.replace(text, "[oculto]")
+        text = emailRegex.replace(text, "[e-mail oculto]")
         text = storagePathRegex.replace(text) { m ->
             val trimmed = m.value.trimEnd('/')
             if (trimmed == "/storage/emulated/0") {

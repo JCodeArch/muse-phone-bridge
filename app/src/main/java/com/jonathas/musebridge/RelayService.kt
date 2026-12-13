@@ -145,6 +145,16 @@ class RelayService : Service() {
         // registro — persistir texto puro em disco seria pior
         // (ver OutboundQueue.kt).
         private val outboundQueue = OutboundQueue()
+        // Geração de limpeza da fila (revisão 2026-12-13): toda
+        // limpeza (peer-offline, expiração, revogação, Desligar)
+        // incrementa, mesmo com a fila vazia. A descarga captura a
+        // geração antes do poll e confere antes de enviar/devolver
+        // à cabeça: sem isso, uma entrada já retirada da fila por
+        // uma descarga em andamento escapava da limpeza — era
+        // entregue depois dela ou, se o transporte recusasse,
+        // ressuscitava na fila limpa e saía para o próximo Muse /
+        // sob a chave nova. Estática como a fila.
+        private val outboundClearGeneration = AtomicInteger(0)
         private val flushingOutbound = AtomicBoolean(false)
         private val supersededProgressCount = AtomicInteger(0)
         private val flushFailureLogged = AtomicBoolean(false)
@@ -301,6 +311,16 @@ class RelayService : Service() {
     // um socket de época anterior derrubar a conexão nova.
     @Volatile
     private var relayClient: RelayClient? = null
+    // Instância destruída/desligada (revisão 2026-12-13): callbacks
+    // tardios (OkHttp, rede, timers) e posts já enfileirados no
+    // Handler da main não podem ressuscitar esta instância —
+    // connect() criava socket novo num serviço morto, sem
+    // foreground, escrevendo status por cima da instância nova.
+    // Ligado no início do onDestroy e do shutdown; connect(),
+    // scheduleReconnect(), scheduleKeyExchangeRetry(),
+    // scheduleOutboundSweep() e os posts de rede conferem.
+    @Volatile
+    private var serviceDestroyed = false
     // WakeLock parcial: mantém a CPU acordada no Doze para o socket
     // do relay não morrer quando o app sai do foco. A HyperOS mata
     // apps em segundo plano mesmo com serviço em primeiro plano; sem
@@ -351,6 +371,14 @@ class RelayService : Service() {
     // @Synchronized no próprio CryptoChannel.
     @Volatile
     private var crypto = CryptoChannel()
+    // Serializa cifrar+enviar (revisão 2026-12-13): o seq é
+    // alocado dentro do encrypt, mas o envio acontecia fora — duas
+    // threads podiam cifrar seq 1 e 2 e enviar na ordem inversa,
+    // e o anti-replay do par recusava o seq menor em silêncio
+    // (mensagem perdida sem registro). O lock cobre só
+    // encrypt+sendBlob (enqueue não-bloqueante do OkHttp), nunca
+    // log/audit/status.
+    private val sendLock = Any()
     // Fila de saída e estado de descarga moram no companion
     // (estáticos, sobrevivem ao Reconectar — ver lá). A varredura
     // é desta instância: o Runnable roda no handler dela e é
@@ -393,8 +421,18 @@ class RelayService : Service() {
     // sem criar uma Thread nova por comando. Acks continuam fora
     // daqui (onRelayBlob roda na thread do OkHttp), então um envio
     // longo não trava o recebimento de acks.
+    // Fila LIMITADA (revisão 2026-12-13): o executor de thread
+    // única padrão tem fila ilimitada e cada tarefa guarda o JSON
+    // do comando (até ~1 MB) — inundação de comandos válidos
+    // estourava a memória antes de o rate limit (que rodava dentro
+    // da tarefa) recusar qualquer um. 32 tarefas é muito além do
+    // uso real (o cliente espera a resposta de cada comando);
+    // cheia, o handleCommand recusa com registro agregado.
     private val commandExecutor =
-        java.util.concurrent.Executors.newSingleThreadExecutor()
+        java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+            java.util.concurrent.ArrayBlockingQueue(32)
+        )
     // Rate limit (V-D): no máximo 20 comandos a cada 10 s. Acks não
     // contam (são tratados antes, em onRelayBlob). Protege contra
     // flood sem atrapalhar o uso normal: um upload em lote manda ~1
@@ -433,7 +471,21 @@ class RelayService : Service() {
     /** Registra um evento de segurança no log de auditoria (V-E),
      *  separado do histórico comum e à prova de adulteração. */
     private fun audit(event: String, detail: String = "") {
-        SessionAuditLog.log(this, event, detail)
+        // Auditoria que lança (disco cheio, prefs corrompidas) não
+        // pode matar o comando em silêncio nem derrubar a thread
+        // do socket: o fato vai para o Histórico e a quebra da
+        // cadeia aparece na verificação do snapshot/abertura.
+        try {
+            SessionAuditLog.log(this, event, detail)
+        } catch (_: Exception) {
+            try {
+                ActivityLog.log(
+                    this,
+                    "Atenção: não foi possível gravar o registro " +
+                        "de segurança ($event)."
+                )
+            } catch (_: Exception) { /* registro é acessório aqui */ }
+        }
     }
 
     /** Comando de arquivo na auditoria íntegra (F-07): comando,
@@ -485,6 +537,9 @@ class RelayService : Service() {
                 "tentativas de conexão sem a chave certa"
             "e2e_established" -> "reconexões do canal seguro"
             "e2e_rehandshake" -> "renovações do canal seguro"
+            "rate_limited" -> "comandos recusados por excesso"
+            "command_queue_full" -> "comandos recusados por fila cheia"
+            "encrypt_cap" -> "renovações do canal por limite de mensagens"
             else -> "eventos repetidos"
         }
 
@@ -495,17 +550,27 @@ class RelayService : Service() {
      *  persistido em bridge_diagnostics. Nada fica escondido —
      *  só deixa de custar uma reescrita de prefs por blob e de
      *  expulsar a evidência antiga dos logs. */
+    /** Devolve true se este evento foi o primeiro da janela (e
+     *  foi registrado na hora); quem responde ao Muse usa isso
+     *  para não amplificar inundação com uma resposta por evento. */
     private fun reportRepeatedEvent(
         category: String,
         auditDetail: String,
         historyText: String
-    ) {
+    ): Boolean {
+        // Instância morta não agenda resumo nem escreve registro
+        // por cima da nova (blob tardio de socket velho).
+        if (serviceDestroyed) return false
         val decision = repeatedEvents.offer(
             category, SystemClock.elapsedRealtime()
         )
-        if (decision == InvalidBlobAggregator.Decision.LOG_FIRST) {
+        val first =
+            decision == InvalidBlobAggregator.Decision.LOG_FIRST
+        if (first) {
             audit(category, auditDetail)
-            ActivityLog.log(this, historyText)
+            try {
+                ActivityLog.log(this, historyText)
+            } catch (_: Exception) { /* histórico é acessório */ }
         }
         // Resumo agendado UMA vez por janela: reagendar a cada
         // blob adiaria o resumo para sempre durante a inundação
@@ -515,6 +580,7 @@ class RelayService : Service() {
                 floodSummaryRunnable, InvalidBlobAggregator.WINDOW_MS
             )
         }
+        return first
     }
 
     private fun flushRepeatedEventSummaries() {
@@ -563,7 +629,22 @@ class RelayService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    // Reconnect agendado é tocado da main (onLost, Reconectar), do
+    // OkHttp (onStatus) e do watchdog: sem lock, dois
+    // scheduleReconnect() simultâneos deixavam dois runnables
+    // pendentes (um órfão, sem cancelamento) e o segundo derrubava
+    // a conexão que o primeiro acabara de abrir. O lock só cobre
+    // os campos + post/remove no Handler, nunca I/O nem callback.
+    private val reconnectLock = Any()
     private var reconnectAttempt = 0
+
+    private fun cancelScheduledReconnect(resetAttempt: Boolean = false) {
+        synchronized(reconnectLock) {
+            reconnectRunnable?.let { handler.removeCallbacks(it) }
+            reconnectRunnable = null
+            if (resetAttempt) reconnectAttempt = 0
+        }
+    }
 
     // Reação à volta/troca da rede padrão (2026-12-13): sem isto,
     // sair do modo avião só reconectava quando o watchdog de
@@ -580,27 +661,54 @@ class RelayService : Service() {
     // identidade do objeto Network para detectar a troca.
     @Volatile
     private var defaultNetwork: android.net.Network? = null
+    // A rede padrão foi perdida e ainda não voltou. Sem esta flag,
+    // o caso principal quebrava (revisão 2026-12-13): onLost zera
+    // defaultNetwork, então o onAvailable da volta (modo avião
+    // desligado) via previous == null, tratava como "registro
+    // inicial" e NÃO forçava — a reconexão esperava o backoff do
+    // scheduleReconnect, que era justamente o defeito a corrigir.
+    @Volatile
+    private var networkLost = false
     @Volatile
     private var networkCallbackRegistered = false
     private val networkCallback =
         object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
                 val previous = defaultNetwork
+                val wasLost = networkLost
                 defaultNetwork = network
+                networkLost = false
                 // O primeiro onAvailable é o registro inicial
-                // (previous == null): o connect() normal já cuida.
-                // Rede DIFERENTE da anterior = o caminho mudou
-                // (modo avião desligado, Wi-Fi↔dados): o socket
-                // velho está preso à rede morta mesmo que ainda
-                // conste conectado — força um novo já. O Worker
-                // (F-16, newest-wins) despeja o socket antigo.
-                if (previous != null && previous != network) {
+                // (previous == null e nada foi perdido): o
+                // connect() normal já cuida. Rede DIFERENTE da
+                // anterior ou volta depois de uma perda = o
+                // caminho mudou (modo avião desligado,
+                // Wi-Fi↔dados): o socket velho está preso à rede
+                // morta mesmo que ainda conste conectado — força
+                // um novo já. O Worker (F-16, newest-wins) despeja
+                // o socket antigo. Duplicado da mesma rede não
+                // força nada.
+                if (wasLost || (previous != null && previous != network)) {
+                    val capturedClient = relayClient
                     handler.post {
+                        // Post velho não derruba conexão nova: se o
+                        // cliente trocou desde o evento (Reconectar
+                        // manual já conectou na rede nova) ou a
+                        // instância morreu, não há o que forçar.
+                        if (serviceDestroyed) return@post
+                        // null = o teardown do onLost já rodou e
+                        // anulou o cliente: forçar é justamente o
+                        // trabalho deste post. Cliente novo e
+                        // diferente = alguém já reconectou.
+                        if (relayClient != null &&
+                            relayClient !== capturedClient
+                        ) return@post
+                        if (defaultNetwork != network) return@post
                         ActivityLog.log(
                             this@RelayService,
                             "Rede voltou/mudou; reconectando."
                         )
-                        reconnectAttempt = 0
+                        cancelScheduledReconnect(resetAttempt = true)
                         connect(force = true)
                     }
                 }
@@ -609,7 +717,17 @@ class RelayService : Service() {
             override fun onLost(network: android.net.Network) {
                 if (defaultNetwork != network) return
                 defaultNetwork = null
+                networkLost = true
+                val capturedClient = relayClient
                 handler.post {
+                    if (serviceDestroyed) return@post
+                    // Se uma rede nova já assumiu ou o cliente já
+                    // trocou, este post é velho: quem cuida é o
+                    // onAvailable da rede nova.
+                    if (defaultNetwork != null) return@post
+                    if (relayClient != null &&
+                        relayClient !== capturedClient
+                    ) return@post
                     // Sem rede padrão o socket está morto na
                     // prática: derruba os fatos já (a tela para de
                     // dizer "Conectado") e agenda o reconnect; o
@@ -663,9 +781,16 @@ class RelayService : Service() {
     }
     // Chunk acknowledgements for file transfers (send command).
     private val ackLock = Object()
-    @Volatile private var lastAckIndex = -1
-    // Indices acked by Muse during the current file transfer.
+    // Índices confirmados da transferência ativa. Só contam ack
+    // válido (revisão 2026-12-13): índice dentro da faixa, bloco
+    // já enviado de verdade e, se o ack trouxer transfer_id, o da
+    // transferência ativa. Antes qualquer index>=0 entrava no
+    // conjunto e acked.size>=totalChunks declarava sucesso com
+    // blocos faltando (ack espúrio/atrasado de outra transferência).
     private var ackedIndices: MutableSet<Int> = mutableSetOf()
+    private var activeSendTotalChunks = -1
+    private var activeSendId: String? = null
+    private var activeSentIndices: MutableSet<Int> = mutableSetOf()
 
     // Verifica a validade da chave a cada minuto: quando expira, o
     // acesso é cortado mesmo com o app conectado.
@@ -779,6 +904,14 @@ class RelayService : Service() {
     override fun onCreate() {
         super.onCreate()
         diagServiceRunning = true
+        // "Trabalhando"/progresso são fatos desta instância: se o
+        // processo morreu no meio de um comando (HyperOS, Desligar),
+        // as prefs ficaram true e a tela animava trabalho que não
+        // existe mais — inclusive no snapshot ("executando: sim").
+        getSharedPreferences("relay_state", MODE_PRIVATE).edit()
+            .putBoolean("working", false)
+            .putBoolean("progress_visible", false)
+            .apply()
         AssistSession.addListener(assistListener)
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
@@ -884,7 +1017,7 @@ class RelayService : Service() {
         // dentro do connect(force = true).
         if (intent?.action == ACTION_RECONNECT) {
             cancelActiveTransfers("manual_reconnect")
-            reconnectAttempt = 0
+            cancelScheduledReconnect(resetAttempt = true)
             ActivityLog.log(this, "Reconectar manual: nova conexão.")
             connect(force = true)
             return START_STICKY
@@ -902,14 +1035,16 @@ class RelayService : Service() {
         // abaixo; ela registra o aborto. Reconectar no meio de um
         // envio também interrompe — o canal estava caído de
         // qualquer forma, e o erro registrado diz o motivo.
+        // Primeiro fato: instância morta não ressuscita por
+        // callback/post tardio (ver serviceDestroyed).
+        serviceDestroyed = true
         cancelActiveTransfers("service_restarted")
         unregisterNetworkCallback()
         handler.removeCallbacks(floodSummaryRunnable)
         floodSummaryScheduled.set(false)
         AssistSession.removeListener(assistListener)
         cancelKeyExchangeRetry(resetCount = true)
-        reconnectRunnable?.let { handler.removeCallbacks(it) }
-        reconnectRunnable = null
+        cancelScheduledReconnect()
         // O checker de expiração desta instância morre com ela
         // (P1-3): antes ele ficava no Handler da main segurando a
         // instância morta e podendo cortar a conexão da instância
@@ -938,9 +1073,15 @@ class RelayService : Service() {
         }
         // Fecha o socket: sem isso, cada reinício do serviço deixava
         // um socket órfão no relay (o gatilho do deadlock de
-        // re-handshake de 2026-12-09).
-        try { relayClient?.disconnect() } catch (_: Exception) { /* já morto */ }
+        // re-handshake de 2026-12-09). Anula ANTES do disconnect:
+        // callback tardio do cliente velho falha na guarda de
+        // identidade em vez de agendar reconnect nesta instância.
+        val dyingClient = relayClient
         relayClient = null
+        serverConnected = false
+        museOnline = false
+        connecting = false
+        try { dyingClient?.disconnect() } catch (_: Exception) { /* já morto */ }
         releaseScreenWakeLock()
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -1005,11 +1146,30 @@ class RelayService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val alarm = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
-            alarm.setExactAndAllowWhileIdle(
-                android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + 1_000,
-                pending
-            )
+            // Alarme exato exige SCHEDULE_EXACT_ALARM concedida no
+            // Android 12+ (targetSdk 34) e o manifest não a pede:
+            // setExactAndAllowWhileIdle lançava SecurityException,
+            // caía no catch e o reinício pós-Recentes nunca era
+            // agendado. Sem a permissão, o inexato que acorda do
+            // Doze agenda do mesmo jeito (pode atrasar minutos em
+            // aparelho parado; o START_STICKY cobre o resto).
+            val triggerAt = SystemClock.elapsedRealtime() + 1_000
+            val canExact =
+                android.os.Build.VERSION.SDK_INT < 31 ||
+                    alarm.canScheduleExactAlarms()
+            if (canExact) {
+                alarm.setExactAndAllowWhileIdle(
+                    android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAt,
+                    pending
+                )
+            } else {
+                alarm.setAndAllowWhileIdle(
+                    android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAt,
+                    pending
+                )
+            }
         } catch (_: Exception) {
             // Sem alarme, o START_STICKY tenta o reinício sozinho.
         }
@@ -1023,6 +1183,7 @@ class RelayService : Service() {
      *  cancelado aqui. Ao reabrir o app, o serviço é iniciado de
      *  novo e tudo volta a funcionar normalmente. */
     private fun shutdown() {
+        serviceDestroyed = true
         // Desligar interrompe transferência em execução (F-10). O
         // processo morre logo abaixo, então o registro do que foi
         // interrompido é síncrono (logSync): com apply() ele
@@ -1037,7 +1198,6 @@ class RelayService : Service() {
                         "($active)."
                 )
             }
-            ActivityLog.log(this, "Bridge desligado pelo usuário.")
         } catch (_: Exception) { /* o log é acessório */ }
         // Encerra uma sessão de assistência ativa, se houver (o
         // listener tenta avisar o Muse com assist-ended; melhor
@@ -1049,13 +1209,17 @@ class RelayService : Service() {
         // o socket e matar o processo: o assist-ended acima teve a
         // descarga imediata como melhor esforço; o resto fica
         // registrado como não entregue. Sem escrever status — o
-        // processo morre logo abaixo. (O registro usa apply(), como
-        // todo o Histórico: se o killProcess vencer a escrita
-        // assíncrona, esta última linha pode se perder; é o mesmo
-        // risco que o "Bridge desligado" acima já corria.)
+        // processo morre logo abaixo.
         clearOutboundQueue(
             "shutdown", "Bridge desligado", updateStatus = false
         )
+        // Última linha síncrona: o commit grava a lista inteira,
+        // inclusive o registro da limpeza acima (apply), antes de
+        // o killProcess — sem isso o Histórico perdia justamente
+        // o desligamento e o que não foi entregue.
+        try {
+            ActivityLog.logSync(this, "Bridge desligado pelo usuário.")
+        } catch (_: Exception) { /* o log é acessório */ }
         // Close limpo: o relay marca presença offline e o Muse
         // recebe peer-offline. Mesmo que o frame não saia a tempo,
         // o fechamento do socket pelo fim do processo tem o mesmo
@@ -1142,15 +1306,19 @@ class RelayService : Service() {
      *  notificação. Faltava em TODAS (defeito de 2026-12-13:
      *  tocar na notificação fixa não fazia nada) porque a base
      *  museNotification() nunca chamava setContentIntent.
-     *  NEW_TASK + CLEAR_TOP traz a MainActivity existente para a
-     *  frente sem empilhar outra; IMMUTABLE porque o intent não
+     *  NEW_TASK + CLEAR_TOP + SINGLE_TOP traz a MainActivity
+     *  existente para a frente sem empilhar outra E sem recriá-la:
+     *  com launchMode standard, CLEAR_TOP sozinho destrói e recria
+     *  a tela (perde aba/estado e repede a permissão de
+     *  notificações a cada toque). IMMUTABLE porque o intent não
      *  precisa ser preenchido por ninguém (exigido no Android
      *  12+ de qualquer forma). requestCode 10, distinto das
      *  ações PARAR (0) e Desligar (1). */
     private fun openAppPendingIntent(): PendingIntent {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         return PendingIntent.getActivity(
             this, 10, intent,
@@ -1165,6 +1333,15 @@ class RelayService : Service() {
             .setSmallIcon(R.drawable.ic_muse_notification)
             .setColor(android.graphics.Color.parseColor("#7E57C2"))
             .setContentIntent(openAppPendingIntent())
+        if (channelId == "bridge_connection") {
+            // Persistente: atualiza a cada status/comando e não
+            // pode realertar (som/vibração) a cada atualização nem
+            // ser dispensada como aviso avulso. Os avisos do canal
+            // bridge_alerts ficam de fora de propósito: cada
+            // conexão/upload precisa alertar de novo.
+            builder.setOngoing(true)
+            builder.setOnlyAlertOnce(true)
+        }
         if (museLargeIcon != null) builder.setLargeIcon(museLargeIcon)
         return builder
     }
@@ -1316,6 +1493,7 @@ class RelayService : Service() {
         // preso à rede anterior. O corpo abaixo já fecha o
         // cliente velho com guarda de identidade, cancela o
         // reenvio de troca de chaves e zera o canal (F-13).
+        if (serviceDestroyed) return
         if (!force && serverConnected && relayClient != null) return
         if (force) {
             // Fatos da época velha não vazam para a nova: sem
@@ -1331,8 +1509,7 @@ class RelayService : Service() {
             instanceQueueTokenHash = queueTokenHash
         }
         // Um reconnect agendado não pode matar a conexão nova.
-        reconnectRunnable?.let { handler.removeCallbacks(it) }
-        reconnectRunnable = null
+        cancelScheduledReconnect()
         // Fecha o cliente anterior antes de criar o novo: sem isso os
         // sockets órfãos se acumulam (cada connect() criava um
         // RelayClient novo sem fechar o anterior). relayClient é
@@ -1358,6 +1535,11 @@ class RelayService : Service() {
             // chave nova. Um connect() comum (reconnect, manual)
             // NÃO limpa a fila — ela é justamente o que atravessa
             // a queda do socket e sai na reconexão, dentro do TTL.
+            // connecting=false: sem isso, um Reconectar durante uma
+            // tentativa deixava o flag ligado para sempre e o
+            // próximo updateConnectionStatus dizia "Conectando..."
+            // com a chave expirada e nenhum socket.
+            connecting = false
             clearOutboundQueue("key_expired", "chave expirada")
             setStatus(
                 "disconnected",
@@ -1393,11 +1575,9 @@ class RelayService : Service() {
                 if (relayClient !== clientRef) return@onStatus
                 when {
                     status == "connected" -> {
-                        reconnectAttempt = 0
                         // A conexão voltou: um reconnect agendado não
                         // pode derrubá-la depois.
-                        reconnectRunnable?.let { handler.removeCallbacks(it) }
-                        reconnectRunnable = null
+                        cancelScheduledReconnect(resetAttempt = true)
                         connecting = false
                         serverConnected = true
                         if (!wasServerConnected) {
@@ -1433,7 +1613,19 @@ class RelayService : Service() {
                                 } else {
                                     detail
                                 }
-                                " ($masked)"
+                                // Nome amigável, sem jargão: as
+                                // razões internas do cliente falam
+                                // em relay/watchdog/hello/ping; o
+                                // Histórico é do usuário.
+                                val friendly = when {
+                                    "watchdog" in masked ||
+                                        "half-open" in masked ->
+                                        "sem resposta do servidor"
+                                    "hello" in masked || "ping" in masked ->
+                                        "falha de comunicação com o servidor"
+                                    else -> masked.replace("relay", "servidor")
+                                }
+                                " ($friendly)"
                             }
                             // A fila de saída NÃO é limpa na queda
                             // do socket (P0-4): o Muse continua
@@ -1477,12 +1669,20 @@ class RelayService : Service() {
             },
             onPeer = onPeer@{ online ->
                 if (relayClient !== clientRef) return@onPeer
+                val wasOnline = museOnline
                 museOnline = online
                 if (online) {
                     // O countdown da chave começa na primeira conexão do Muse.
                     PairingStore(this).startCountdownIfNeeded()
-                    ActivityLog.log(this, "Muse conectou.")
-                    notifyConnection("O Muse conectou ao app.")
+                    // Aviso a cada conexão = a cada TRANSIÇÃO para
+                    // online. Peer-online duplicado no mesmo socket
+                    // não é conexão nova e não pode realertar com
+                    // importância alta (a troca de chaves abaixo
+                    // continua, é idempotente).
+                    if (!wasOnline) {
+                        ActivityLog.log(this, "Muse conectou.")
+                        notifyConnection("O Muse conectou ao app.")
+                    }
                     // Troca de chaves E2E: o app manda sua chave pública
                     // (com HMAC que prova posse do token). As instruções
                     // só vão depois que o Muse responder com a dele e o
@@ -1517,7 +1717,19 @@ class RelayService : Service() {
         )
         clientRef = client
         relayClient = client
-        client.connect()
+        try {
+            client.connect()
+        } catch (_: Exception) {
+            // Falha síncrona ao abrir o socket não pode derrubar o
+            // serviço nem deixar connecting preso: trata como
+            // queda e o backoff tenta de novo.
+            if (relayClient === client) relayClient = null
+            connecting = false
+            serverConnected = false
+            museOnline = false
+            updateConnectionStatus()
+            scheduleReconnect()
+        }
     }
 
     // Estado da conexão (P0-2): escritos nas threads do OkHttp
@@ -1596,17 +1808,22 @@ class RelayService : Service() {
     }
 
     private fun scheduleReconnect() {
-        reconnectAttempt++
-        val delayMs = minOf(30_000L, 5_000L * reconnectAttempt)
-        // Guardado para cancelar se uma conexão nova voltar antes
-        // (um reconnect velho não pode derrubar a conexão nova).
-        // Cancela o anterior: dois desconectes seguidos não podem
-        // deixar dois reconnects pendentes (o primeiro ficaria
-        // sem referência e sem cancelamento).
-        reconnectRunnable?.let { handler.removeCallbacks(it) }
-        val runnable = Runnable { connect() }
-        reconnectRunnable = runnable
-        handler.postDelayed(runnable, delayMs)
+        if (serviceDestroyed) return
+        // Sob o lock: main (onLost) e OkHttp (onStatus) podem
+        // agendar ao mesmo tempo; sem serializar, sobravam dois
+        // runnables pendentes e um órfão derrubava a conexão nova.
+        synchronized(reconnectLock) {
+            reconnectAttempt++
+            val delayMs = minOf(30_000L, 5_000L * reconnectAttempt)
+            // Guardado para cancelar se uma conexão nova voltar
+            // antes (um reconnect velho não pode derrubar a
+            // conexão nova). Cancela o anterior: dois desconectes
+            // seguidos não podem deixar dois reconnects pendentes.
+            reconnectRunnable?.let { handler.removeCallbacks(it) }
+            val runnable = Runnable { connect() }
+            reconnectRunnable = runnable
+            handler.postDelayed(runnable, delayMs)
+        }
     }
 
     /** Reenvio da troca de chaves E2E com backoff, sem desistência
@@ -1641,6 +1858,14 @@ class RelayService : Service() {
      *  estado derivado muda, ou o detalhe pede Reconectar
      *  (ConnectionState.detail). */
     private fun scheduleKeyExchangeRetry() {
+        if (serviceDestroyed) return
+        // Canal já pronto (peer-online duplicado): nada a reenviar;
+        // agendar deixaria o snapshot dizendo "reenvio ativo" com
+        // o canal estabelecido até o primeiro tick.
+        if (crypto.ready) {
+            cancelKeyExchangeRetry(resetCount = true)
+            return
+        }
         synchronized(keyExchangeLock) {
             keyExchangeRetryRunnable?.let { handler.removeCallbacks(it) }
             keyExchangeGeneration++
@@ -1851,9 +2076,16 @@ class RelayService : Service() {
         // em texto (protocolo antigo, sem E2E) é recusado — a Fase 0 é
         // flag day: app e scripts mudam juntos para o protocolo v2.
         val asText = String(envelope, Charsets.UTF_8)
-        try {
-            val obj = org.json.JSONObject(asText)
-            if (obj.optString("type") == "key-exchange") {
+        // Parse separado do tratamento: exceção DEPOIS de tratar a
+        // troca de chaves (descarga, instruções, registro) não pode
+        // cair no decrypt abaixo e virar "decrypt_failed" falso.
+        val obj = try {
+            org.json.JSONObject(asText)
+        } catch (_: Exception) {
+            null
+        }
+        if (obj != null && obj.optString("type") == "key-exchange") {
+            try {
                 // Re-handshake (F-03): época nova deriva chaves
                 // novas e só então os contadores zeram; reenvio da
                 // época vigente é no-op idempotente (não zera nada)
@@ -1933,9 +2165,13 @@ class RelayService : Service() {
                         "Tentativa de conexão recusada: sem a chave certa."
                     )
                 }
-                return
+            } catch (_: Exception) {
+                // Troca de chaves já tratada (ou recusada) acima;
+                // falha acessória de registro/descarga não vira
+                // decrypt_failed nem derruba a thread do socket.
             }
-        } catch (_: Exception) { /* não é JSON em texto: tenta decifrar */ }
+            return
+        }
         val inner = crypto.decrypt(envelope)
         if (inner == null) {
             reportRepeatedEvent(
@@ -1955,8 +2191,18 @@ class RelayService : Service() {
             val obj = org.json.JSONObject(json)
             if (obj.optString("cmd") == "ack") {
                 synchronized(ackLock) {
-                    lastAckIndex = obj.optInt("index", -1)
-                    if (lastAckIndex >= 0) ackedIndices.add(lastAckIndex)
+                    val index = obj.optInt("index", -1)
+                    val ackTransferId =
+                        obj.optString("transfer_id").ifEmpty { null }
+                    // Ack sem transfer_id continua aceito (cliente
+                    // antigo), mas só para bloco já enviado desta
+                    // transferência e dentro da faixa: ack
+                    // espúrio/atrasado não declara bloco recebido.
+                    val valid = index in 0 until activeSendTotalChunks &&
+                        index in activeSentIndices &&
+                        (ackTransferId == null ||
+                            ackTransferId == activeSendId)
+                    if (valid) ackedIndices.add(index)
                     ackLock.notifyAll()
                 }
                 return
@@ -1996,7 +2242,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 7)
+                put("version", 8)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -2164,7 +2410,7 @@ class RelayService : Service() {
                         OutboundKind.DEFERRED_RESEND ->
                             "Assistência iniciada com o canal ainda não pronto; o aviso ao Muse sai quando o canal completar."
                         else ->
-                            "Chunk de arquivo não enviado: canal indisponível; a transferência será interrompida."
+                            "Parte do arquivo não enviada: conexão indisponível; a transferência será interrompida."
                     }
                 )
                 return false
@@ -2183,6 +2429,31 @@ class RelayService : Service() {
      * contíguo); a mensagem em si é responsabilidade de quem
      * chamou registrar.
      */
+    /** encrypt() devolveu null com o canal pronto e vigente: não
+     *  é "canal trocado", é teto da época (seq/hashes de envelope,
+     *  CryptoChannel). Sem registro, a fila reenfileirava para
+     *  sempre em silêncio. Registra agregado e pede troca de
+     *  chaves nova — a resposta do Muse abre época nova e a
+     *  descarga da fila acontece na conclusão. */
+    private fun requestRehandshakeIfCap(channel: CryptoChannel) {
+        if (!channel.ready || channel !== crypto ||
+            !serverConnected || !museOnline
+        ) {
+            return
+        }
+        val first = reportRepeatedEvent(
+            "encrypt_cap",
+            "",
+            "Canal seguro no limite de mensagens; " +
+                "renovando a troca de chaves com o Muse."
+        )
+        if (first) {
+            sendPlainBlobJson(
+                channel.keyExchangeMessage(PairingStore(this).token())
+            )
+        }
+    }
+
     private fun trySendDirect(text: String): Boolean {
         val channel = crypto
         val client = relayClient ?: return false
@@ -2192,16 +2463,27 @@ class RelayService : Service() {
         if (!channel.ready || !serverConnected || !museOnline) {
             return false
         }
-        val envelope = try {
-            channel.encrypt(text)
-        } catch (_: Exception) {
-            null
-        } ?: return false
-        return try {
-            client.sendBlob(CryptoChannel.b64encode(envelope))
-        } catch (_: Exception) {
-            false
+        // Cifrar+enviar sob o mesmo lock: ordem de seq = ordem no
+        // socket (ver sendLock).
+        var encryptNull = false
+        val sent = synchronized(sendLock) {
+            val envelope = try {
+                channel.encrypt(text)
+            } catch (_: Exception) {
+                null
+            }
+            if (envelope == null) {
+                encryptNull = true
+                return@synchronized false
+            }
+            try {
+                client.sendBlob(CryptoChannel.b64encode(envelope))
+            } catch (_: Exception) {
+                false
+            }
         }
+        if (encryptNull) requestRehandshakeIfCap(channel)
+        return sent
     }
 
     /**
@@ -2249,6 +2531,18 @@ class RelayService : Service() {
         var longestWaitMs = 0L
         val expired = mutableListOf<OutboundQueue.Entry>()
         var failureReason: String? = null
+        // Entrada retirada da fila e alcançada por uma limpeza
+        // (peer-offline/expiração/revogação/Desligar) no meio da
+        // descarga: não é entregue nem devolvida à cabeça — a
+        // limpeza não a contou (ela já estava fora da fila), então
+        // o não-entregue é registrado aqui.
+        fun dropClearedInflight(entry: OutboundQueue.Entry) {
+            audit(
+                "send_queue_cleared_inflight",
+                "cmd=${safeCmd(entry.cmd)}"
+            )
+            registerUndelivered(this, 1, "queue_cleared_inflight")
+        }
         while (true) {
             if (!flushingOutbound.compareAndSet(false, true)) return
             var drained = false
@@ -2263,47 +2557,87 @@ class RelayService : Service() {
                     if (!channel.ready || client == null ||
                         !serverConnected || !museOnline
                     ) break
+                    val generation = outboundClearGeneration.get()
                     val entry = outboundQueue.poll()
                     if (entry == null) {
                         drained = true
                         break
+                    }
+                    if (generation != outboundClearGeneration.get()) {
+                        dropClearedInflight(entry)
+                        continue
                     }
                     val nowMs = SystemClock.elapsedRealtime()
                     if (entry.isExpired(nowMs)) {
                         expired.add(entry)
                         continue
                     }
-                    val envelope = try {
-                        channel.encrypt(entry.text)
-                    } catch (_: Exception) {
+                    // Cifrar+enviar sob o sendLock: ordem de seq
+                    // = ordem no socket, também contra envio
+                    // direto de outra thread (ver sendLock).
+                    var encryptThrew = false
+                    var envelopeNull = false
+                    var sent = false
+                    synchronized(sendLock) {
+                        val envelope = try {
+                            channel.encrypt(entry.text)
+                        } catch (_: Exception) {
+                            encryptThrew = true
+                            null
+                        }
+                        if (envelope == null) {
+                            envelopeNull = true
+                        } else if (generation ==
+                            outboundClearGeneration.get()
+                        ) {
+                            sent = try {
+                                client.sendBlob(
+                                    CryptoChannel.b64encode(envelope)
+                                )
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                    }
+                    if (encryptThrew) {
                         // Cifra lançou (não deveria): a entrada volta
                         // para a cabeça e a falha é registrada como
                         // episódio, igual à de transporte. O seq pode
                         // ter avançado; buraco de seq é aceito pelo
                         // outro lado (ver trySendDirect).
-                        outboundQueue.requeueHead(entry)?.let {
-                            supersededProgressCount.incrementAndGet()
+                        if (generation != outboundClearGeneration.get()) {
+                            dropClearedInflight(entry)
+                        } else {
+                            outboundQueue.requeueHead(entry)?.let {
+                                supersededProgressCount.incrementAndGet()
+                            }
                         }
                         failureReason = "encrypt_error"
                         break
                     }
-                    if (envelope == null) {
-                        // Canal trocado no meio (connect() criou um
-                        // CryptoChannel novo, ainda não pronto): a
-                        // entrada espera a próxima época. Não é
-                        // falha, é só cedo demais — sem registro de
-                        // erro, a conclusão do canal descarrega.
-                        outboundQueue.requeueHead(entry)?.let {
-                            supersededProgressCount.incrementAndGet()
+                    if (envelopeNull) {
+                        if (generation != outboundClearGeneration.get()) {
+                            dropClearedInflight(entry)
+                        } else {
+                            outboundQueue.requeueHead(entry)?.let {
+                                supersededProgressCount.incrementAndGet()
+                            }
+                            // Canal pronto e vigente + encrypt null
+                            // = teto da época, não "canal trocado":
+                            // registra e pede época nova em vez de
+                            // reenfileirar em silêncio para sempre.
+                            requestRehandshakeIfCap(channel)
                         }
                         break
                     }
-                    val sent = try {
-                        client.sendBlob(CryptoChannel.b64encode(envelope))
-                    } catch (_: Exception) {
-                        false
-                    }
                     if (!sent) {
+                        if (generation != outboundClearGeneration.get()) {
+                            // Limpeza venceu enquanto cifrava/enviava:
+                            // não entrega nem devolve o que ela
+                            // mandou descartar.
+                            dropClearedInflight(entry)
+                            continue
+                        }
                         // Transporte recusou (socket morrendo/fechado
                         // ou fila do OkHttp cheia): volta para a
                         // cabeça, ordem preservada, e para aqui.
@@ -2430,6 +2764,11 @@ class RelayService : Service() {
      *  não houver uma agendada. A varredura se reagenda enquanto a
      *  fila não esvaziar e para sozinha quando esvazia. */
     private fun scheduleOutboundSweep() {
+        // Instância morta não agenda varredura: ela escreveria
+        // status por cima da nova e bloquearia o agendamento dela
+        // (flag estática). A instância nova agenda no onCreate /
+        // próximo enqueue.
+        if (serviceDestroyed) return
         if (outboundQueue.size == 0) return
         if (outboundSweepScheduled.compareAndSet(false, true)) {
             handler.postDelayed(outboundSweepRunnable, OUTBOUND_SWEEP_MS)
@@ -2455,6 +2794,9 @@ class RelayService : Service() {
         humanReason: String,
         updateStatus: Boolean = true
     ) {
+        // Geração primeiro: descarga em andamento enxerga a
+        // limpeza antes de enviar/devolver a entrada em voo.
+        outboundClearGeneration.incrementAndGet()
         val cleared = outboundQueue.clear()
         handler.removeCallbacks(outboundSweepRunnable)
         outboundSweepScheduled.set(false)
@@ -2538,10 +2880,14 @@ class RelayService : Service() {
      *  tentou; a troca inicial ignora o retorno porque o reenvio
      *  cobre a falha dela. */
     private fun sendPlainBlobJson(obj: org.json.JSONObject): Boolean {
-        val encoded = CryptoChannel.b64encode(
-            obj.toString().toByteArray(Charsets.UTF_8)
-        )
-        return relayClient?.sendBlob(encoded) ?: false
+        return try {
+            val encoded = CryptoChannel.b64encode(
+                obj.toString().toByteArray(Charsets.UTF_8)
+            )
+            relayClient?.sendBlob(encoded) ?: false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** Envia um arquivo ao Muse em blocos de 320 KB, janela de 5
@@ -2582,15 +2928,26 @@ class RelayService : Service() {
         val totalTimeoutMs =
             SEND_TOTAL_BASE_MS + totalChunks * SEND_TOTAL_PER_CHUNK_MS
         activeTransferLabel = "envio de $name ao Muse"
+        // Identidade da transferência: vai no send-start/send-chunk
+        // para o cliente poder ecoar no ack; ack com outro id é de
+        // transferência anterior e é ignorado. Cliente antigo, que
+        // não ecoa, continua válido pela faixa+enviado.
+        val transferId = java.util.UUID.randomUUID().toString()
+        val acked = mutableSetOf<Int>()
+        synchronized(ackLock) {
+            ackedIndices = acked
+            activeSendTotalChunks = totalChunks
+            activeSendId = transferId
+            activeSentIndices = mutableSetOf()
+        }
         try {
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "send-start")
                 put("name", file.name)
                 put("size", size)
                 put("chunks", totalChunks)
+                put("transfer_id", transferId)
             })
-            val acked = mutableSetOf<Int>()
-            synchronized(ackLock) { ackedIndices = acked }
             // Janela em memória: só blocos ainda não confirmados,
             // dentro de [base, base + SEND_WINDOW).
             val buffered = mutableMapOf<Int, String>()
@@ -2664,7 +3021,17 @@ class RelayService : Service() {
                             if (read <= 0) break
                             filled += read
                         }
-                        if (filled == 0) {
+                        // Bloco curto também é arquivo mudado: o
+                        // cliente grava por index×320KB, então bloco
+                        // não-final menor que o cheio (ou final menor
+                        // que o resto declarado) viraria buraco/
+                        // truncamento com send-done no fim.
+                        val expectedBytes = minOf(
+                            SEND_CHUNK_BYTES.toLong(),
+                            size - nextToRead.toLong() *
+                                SEND_CHUNK_BYTES
+                        ).toInt()
+                        if (filled != expectedBytes) {
                             fail(
                                 "file_changed",
                                 "Envio interrompido ($name): o " +
@@ -2699,8 +3066,14 @@ class RelayService : Service() {
                                 put("cmd", "send-chunk")
                                 put("index", i)
                                 put("data", data)
+                                put("transfer_id", transferId)
                             }
                         )
+                        if (chunkSent) {
+                            synchronized(ackLock) {
+                                activeSentIndices.add(i)
+                            }
+                        }
                         if (!chunkSent) {
                             // Bloco nunca enfileira (P0-4): canal
                             // caiu no meio; o send-error enfileira
@@ -2773,6 +3146,15 @@ class RelayService : Service() {
             })
         } finally {
             activeTransferLabel = null
+            // Sem transferência ativa, ack atrasado não conta para
+            // nada (nem para a próxima, que nasce com estado novo).
+            synchronized(ackLock) {
+                if (activeSendId == transferId) {
+                    activeSendId = null
+                    activeSendTotalChunks = -1
+                    activeSentIndices = mutableSetOf()
+                }
+            }
         }
     }
 
@@ -3075,11 +3457,58 @@ class RelayService : Service() {
         "move" -> "mover/renomear"
         "delete" -> "apagar"
         "search" -> "buscar arquivo"
-        else -> "comando $action"
+        // Ação vem do peer: nunca crua no Histórico (injeção de
+        // texto/linha falsa), só o nome seguro e truncado.
+        else -> "comando ${safeCmd(action).take(40)}"
     }
 
     private fun handleCommand(plaintextJson: String) {
-        commandExecutor.execute {
+        // Hash do pareamento na RECEPÇÃO: comando enfileirado atrás
+        // de um upload longo e executado depois da revogação (com
+        // a instância já no token novo) executava sob a chave nova
+        // um pedido autorizado pela velha — apagar/mover inclusive.
+        // Na execução, se o hash mudou, o comando morre registrado.
+        val capturedQueueTokenHash = instanceQueueTokenHash
+        val receivedAction = try {
+            org.json.JSONObject(plaintextJson).optString("cmd")
+        } catch (_: Exception) {
+            ""
+        }
+        // Rate limit na RECEPÇÃO, antes de enfileirar (revisão
+        // 2026-12-13): dentro da tarefa, uma inundação enfileirava
+        // tudo (memória) e cada recusa custava audit+Histórico sem
+        // agregação. Agora recusa é agregada (F-08) e a resposta ao
+        // Muse só sai na primeira da janela — responder a cada um
+        // amplificaria a inundação na fila de saída.
+        if (rateLimited()) {
+            val first = reportRepeatedEvent(
+                "rate_limited",
+                "cmd=${safeCmd(receivedAction)}",
+                "Comando recusado: muitos comandos seguidos " +
+                    "(${safeCmd(receivedAction)})."
+            )
+            if (first && receivedAction.isNotEmpty()) {
+                sendBlobJson(org.json.JSONObject().apply {
+                    put("cmd", receivedAction)
+                    put("error", "rate_limited")
+                })
+            }
+            return
+        }
+        try {
+            commandExecutor.execute {
+            checkOutboundQueueToken()
+            if (capturedQueueTokenHash != null &&
+                capturedQueueTokenHash != queueTokenHash
+            ) {
+                audit("command_rejected", "reason=pairing_revoked")
+                ActivityLog.log(
+                    this,
+                    "Comando recusado: o pareamento foi revogado " +
+                        "antes de ele executar."
+                )
+                return@execute
+            }
             if (PairingStore(this).isExpired()) {
                 cancelActiveTransfers("key_expired")
                 cancelKeyExchangeRetry(resetCount = true)
@@ -3109,21 +3538,12 @@ class RelayService : Service() {
             // animação até o comando terminar (o finally cobre
             // todos os retornos antecipados daqui de dentro).
             setWorking(true)
+            var actionForError = receivedAction
             try {
                 val cmd = org.json.JSONObject(plaintextJson)
                 val action = cmd.optString("cmd")
+                actionForError = action
                 val path = cmd.optString("path")
-                if (rateLimited()) {
-                    // safeCmd: a ação vem do peer e não pode
-                    // injetar texto arbitrário no registro (F-07).
-                    audit("rate_limited", "cmd=${safeCmd(action)}")
-                    ActivityLog.log(this, "Comando recusado: muitos comandos seguidos (${safeCmd(action)}).")
-                    sendBlobJson(org.json.JSONObject().apply {
-                        put("cmd", action)
-                        put("error", "rate_limited")
-                    })
-                    return@execute
-                }
                 // Histórico com nome reduzido, nunca caminho
                 // completo (F-07). A redação central do
                 // ActivityLog é a segunda camada.
@@ -3328,9 +3748,52 @@ class RelayService : Service() {
                     .putLong("updated_at", System.currentTimeMillis())
                     .apply()
             } catch (e: Exception) {
-                setTransientDetail("Erro no comando: ${e.message}")
+                // Exceção não some (revisão 2026-12-13): audit,
+                // Histórico e resposta ao Muse — sem e.message,
+                // que pode conter caminho/dado do aparelho. O tipo
+                // da exceção basta para diagnosticar com o snapshot.
+                audit(
+                    "command_failed",
+                    "cmd=${safeCmd(actionForError)} " +
+                        "error=${e.javaClass.simpleName}"
+                )
+                try {
+                    ActivityLog.log(
+                        this,
+                        "Erro ao executar comando " +
+                            "(${commandLabel(actionForError)})."
+                    )
+                } catch (_: Exception) { /* histórico acessório */ }
+                setTransientDetail("Erro no comando. Tente de novo.")
+                if (actionForError.isNotEmpty()) {
+                    try {
+                        sendBlobJson(org.json.JSONObject().apply {
+                            put("cmd", actionForError)
+                            put("error", "command_failed")
+                        })
+                    } catch (_: Exception) { /* já registrado acima */ }
+                }
             } finally {
                 setWorking(false)
+            }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Fila cheia (inundação) ou executor encerrado no
+            // onDestroy: recusa agregada, sem derrubar a thread do
+            // socket e sem uma resposta por comando recusado.
+            val first = reportRepeatedEvent(
+                "command_queue_full",
+                "cmd=${safeCmd(receivedAction)}",
+                "Comando recusado: muitos comandos aguardando " +
+                    "(${safeCmd(receivedAction)})."
+            )
+            if (first && receivedAction.isNotEmpty() &&
+                !serviceDestroyed
+            ) {
+                sendBlobJson(org.json.JSONObject().apply {
+                    put("cmd", receivedAction)
+                    put("error", "queue_full")
+                })
             }
         }
     }

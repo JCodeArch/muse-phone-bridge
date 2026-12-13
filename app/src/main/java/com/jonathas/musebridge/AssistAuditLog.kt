@@ -54,6 +54,8 @@ object AssistAuditLog {
     ): String =
         "$prev|$ts|$seq|$sessionId|$cmd|$packageName|$nodeText|$result"
 
+    private const val KEY_CORRUPT = "entries_corrupt_backup"
+
     @Synchronized
     fun log(
         context: Context,
@@ -64,19 +66,78 @@ object AssistAuditLog {
         result: String
     ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val arr = try {
-            JSONArray(prefs.getString(KEY, "[]"))
-        } catch (_: Exception) {
+        val raw = prefs.getString(KEY, null)
+        var corruptRaw: String? = null
+        val arr = if (raw == null) {
             JSONArray()
+        } else {
+            try {
+                val parsed = JSONArray(raw)
+                for (i in 0 until parsed.length()) {
+                    parsed.getJSONObject(i)
+                }
+                parsed
+            } catch (_: Exception) {
+                corruptRaw = raw
+                JSONArray()
+            }
         }
+        if (corruptRaw != null) {
+            // Mesmo cuidado do SessionAuditLog: entries ilegível
+            // não é apagado em silêncio; raw preservado (primeira
+            // corrupção, com teto) e cadeia nova abre com
+            // audit_chain_corrupt amarrado ao hash do raw.
+            if (!prefs.contains(KEY_CORRUPT)) {
+                prefs.edit()
+                    .putString(KEY_CORRUPT, corruptRaw.take(65_536))
+                    .commit()
+            }
+            append(
+                context, prefs, arr, "", "audit_chain_corrupt", "",
+                "",
+                "error:corrupt_log sha256=" +
+                    sha256Hex(corruptRaw).take(16),
+                prevOverride = "CORRUPT"
+            )
+        } else if (arr.length() == 0) {
+            // entries=[] com âncora = log apagado (ver
+            // SessionAuditLog): marca antes de sobrescrever.
+            AuditChain.anchor(context, ANCHOR_NAME)?.let { anchor ->
+                append(
+                    context, prefs, arr, "", "audit_chain_corrupt",
+                    "", "",
+                    "error:entries_empty_with_anchor " +
+                        "anchor_seq=${anchor.first}",
+                    prevOverride = "CORRUPT"
+                )
+            }
+        }
+        append(
+            context, prefs, arr, sessionId, cmd, packageName,
+            AssistPolicy.redactSixDigitCodes(nodeText.take(100)),
+            result, prevOverride = null
+        )
+    }
+
+    private fun append(
+        context: Context,
+        prefs: android.content.SharedPreferences,
+        arr: JSONArray,
+        sessionId: String,
+        cmd: String,
+        packageName: String,
+        cleanNodeText: String,
+        result: String,
+        prevOverride: String?
+    ) {
         val last = if (arr.length() == 0) null
             else arr.getJSONObject(arr.length() - 1)
-        val prev = last?.optString("hash", "GENESIS") ?: "GENESIS"
+        val prev = prevOverride
+            ?: last?.optString("hash", "GENESIS") ?: "GENESIS"
         val seq = AuditChain.nextSeq(
             context, ANCHOR_NAME, last?.optLong("seq", 0L) ?: 0L
         )
         val ts = System.currentTimeMillis()
-        val cleanNodeText = AssistPolicy.redactSixDigitCodes(nodeText.take(100))
         val hash = AuditChain.mac(
             context,
             payload(prev, ts, seq, sessionId, cmd, packageName,
@@ -94,8 +155,13 @@ object AssistAuditLog {
             put("seq", seq)
         })
         while (arr.length() > MAX) arr.remove(0)
-        prefs.edit().putString(KEY, arr.toString()).commit()
-        AuditChain.setAnchor(context, ANCHOR_NAME, seq, hash)
+        // Âncora só depois do commit das entradas confirmado
+        // (ver SessionAuditLog).
+        val committed =
+            prefs.edit().putString(KEY, arr.toString()).commit()
+        if (committed) {
+            AuditChain.setAnchor(context, ANCHOR_NAME, seq, hash)
+        }
     }
 
     fun entries(context: Context): List<Entry> {

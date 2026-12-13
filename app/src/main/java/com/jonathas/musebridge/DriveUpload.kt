@@ -191,10 +191,15 @@ class DriveUpload(private val context: Context) {
             context.contentResolver.openInputStream(fileUri)
                 ?: throw IllegalStateException("Could not open $fileName")
         )
-        val content = InputStreamContent(null, stream).apply {
-            length = fileSizeBytes
+        // use{}: o MediaHttpUploader não garante fechar o stream
+        // em aborto/erro; sem isto cada upload vazava um descritor
+        // até o GC.
+        return stream.use {
+            val content = InputStreamContent(null, it).apply {
+                length = fileSizeBytes
+            }
+            doUpload(drive, metadata, content, fileSizeBytes, onProgress)
         }
-        return doUpload(drive, metadata, content, fileSizeBytes, onProgress)
     }
 
     /** Upload a plain file from storage (the relay's upload_to_drive
@@ -218,10 +223,16 @@ class DriveUpload(private val context: Context) {
             name = file.name
             parents = listOf(driveFolderId)
         }
+        // Tamanho lido uma vez: length do conteúdo e total do
+        // progresso têm que ser o mesmo número mesmo se o arquivo
+        // mudar durante o upload.
+        val fileLength = file.length()
         val raw = BufferedInputStream(java.io.FileInputStream(file))
-        val content = InputStreamContent(
-            null, GuardedInputStream(raw, abortReason)
-        ).apply { length = file.length() }
-        return doUpload(drive, metadata, content, file.length(), onProgress)
+        return raw.use {
+            val content = InputStreamContent(
+                null, GuardedInputStream(it, abortReason)
+            ).apply { length = fileLength }
+            doUpload(drive, metadata, content, fileLength, onProgress)
+        }
     }
 }
