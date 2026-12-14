@@ -2,6 +2,43 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Moldura de controle + comandos diretos do sistema (2026-12-14)
+
+> Pedidos do Jonathas após o teste real na #219: a sessão e os
+> gestos funcionaram, mas o painel rápido é ilegível pela
+> acessibilidade (dump vazio) e a lanterna não foi localizada.
+> (1) O banner sobre a tela vira **moldura roxa animada** ao
+> redor das bordas (`AssistControlFrame`, `TYPE_ACCESSIBILITY_
+> OVERLAY` como o banner — sem `SYSTEM_ALERT_WINDOW` nem
+> permissão nova), não tocável, com pílula mínima "■ PARAR" no
+> canto (um toque de qualquer tela) + a notificação persistente
+> com PARAR que já existia; indicador de toque inalterado.
+> (2) **Comandos diretos** de configurações/atividades do
+> Android por API pública, registro fechado default-deny
+> (`AssistDirectActions`), mesmo envelope assinado/audit/rate
+> limit da sessão, sem dump de tela na resposta: lanterna
+> (`setTorchMode`, confirmação por callback, sem permissão de
+> câmera), volume, modo de toque, mídia, brilho e rotação
+> (exigem concessão especial `WRITE_SETTINGS` — sem ela, erro
+> honesto), não perturbe (idem, política de notificações),
+> abrir tela de Configurações de lista curada, vibrar; ações
+> globais novas: notificações, painel rápido, bloquear tela.
+> Modo avião/Wi-Fi/Bluetooth/dados/localização/modo escuro não
+> têm API para app comum no Android 16 — declarados, fora do
+> registro. Permissões novas só normais (`FLASHLIGHT`,
+> `MODIFY_AUDIO_SETTINGS`, `VIBRATE`). Ação de assistência
+> desconhecida agora é recusada com `unknown_action` sem dump
+> nem execução (cliente novo × app antigo falha claro, sessão
+> intacta). (3) `next_seq` no assist-start e nas respostas: um
+> processo novo do cliente continua a contagem em vez de tomar
+> `replayed_seq`, sem enfraquecer o anti-replay (seq monotônico,
+> HMAC antes do seq, hint dentro do E2E). (4) Status honesto do
+> Reconectar: "Conectado ao servidor. Aguardando o Muse
+> conectar." × "Tentando reconectar ao servidor..." ×
+> "Conectando ao servidor..." como detalhe persistente, não só
+> toast. Instruções v9. Regressão:
+> `test_assist_frame_flashlight.py` (33 checks).
+
 ## [Unreleased] — Gate do hello-ok (defeito no aparelho, 2026-12-13 noite)
 
 > Build #217 no aparelho: ciclo de ~2 min "Conectado ao

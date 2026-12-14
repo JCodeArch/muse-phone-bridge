@@ -21,9 +21,13 @@ docs/REMOTE_ASSISTANCE_SECURITY.md §3.4):
   onde seq_be8 e o seq como inteiro de 8 bytes big-endian e
   canonical_json_sem_hmac e o JSON do comando SEM o campo hmac,
   serializado com separators=(",", ":") e sort_keys=True. O seq
-  comeca em 1 e cresce a cada comando de assistencia na sessao.
-  O telefone recusa comando sem HMAC valido, com seq repetido ou
-  com session_id diferente da sessao ativa.
+  cresce a cada comando de assistencia na sessao; o assist-start
+  (e cada resposta) traz next_seq, o proximo seq aceito, para um
+  processo novo continuar a contagem em vez de reiniciar em 1 e
+  tomar replayed_seq. App antigo sem next_seq: seq comeca em 1 e
+  vale um processo interativo por sessao. O telefone recusa
+  comando sem HMAC valido, com seq repetido ou com session_id
+  diferente da sessao ativa.
 - Respostas do telefone:
       {"cmd": <mesmo comando>, "ok": true/false,
        "error": "<codigo ou null>", "dump": {...}}
@@ -54,6 +58,19 @@ Comandos:
         Acoes globais do Android.
     open <package> | open settings:<settings_action>
         Abre um app por pacote ou uma tela de Configuracoes.
+    flashlight on|off|toggle|status
+        Lanterna por comando direto (sem painel rapido).
+    volume [music|ring|notification|alarm] up|down|mute|unmute|set <0-100>|status
+    ringer normal|vibrate|silent|status
+    media play_pause|play|pause|next|previous|stop
+    brightness set <0-100>|status   (pode exigir concessao no aparelho)
+    rotate on|off|status            (idem)
+    dnd on|off|status               (idem)
+    settings wifi|bluetooth|display|sound|battery|accessibility|
+             notifications|apps|datetime|language|storage|about
+    vibrate [ms]
+    notifications | quicksettings | lock
+        Acoes globais do Android (shade, painel rapido, bloquear).
     end
         Encerra a sessao (assist_end).
 
@@ -121,6 +138,26 @@ ERROR_EXPLANATIONS = {
     "rate_limited": (
         "Comandos em excesso — espere alguns segundos e tente de novo, "
         "uma vez so."),
+    "unknown_action": (
+        "O app instalado nao conhece este comando (provavelmente "
+        "build antiga, sem comandos diretos). A sessao continua; "
+        "atualize o app ou use a tela."),
+    "torch_unavailable": (
+        "Lanterna indisponivel agora (camera em uso ou sem flash). "
+        "Avise o Jonathas."),
+    "torch_state_unknown": (
+        "O celular nao confirmou o estado atual da lanterna. "
+        "Use flashlight on ou off explicitamente."),
+    "torch_not_confirmed": (
+        "O celular nao confirmou a lanterna no estado pedido. "
+        "Confira no aparelho antes de tentar de novo."),
+    "write_settings_not_granted": (
+        "Brilho/rotacao exigem a concessao 'modificar configuracoes "
+        "do sistema' no aparelho, que nao foi dada. Avise o "
+        "Jonathas; nao tente contornar."),
+    "dnd_access_not_granted": (
+        "Nao perturbe exige acesso a politica de notificacoes no "
+        "aparelho, que nao foi dado. Avise o Jonathas."),
 }
 
 USAGE = """Comandos de assistencia (um por linha no modo interativo):
@@ -130,6 +167,16 @@ USAGE = """Comandos de assistencia (um por linha no modo interativo):
   type <node_id> <texto...>                digita num campo editavel
   back | home | recents                    acoes globais do Android
   open <package> | open settings:<acao>    abre app ou tela de Configuracoes
+  flashlight on|off|toggle|status          lanterna (comando direto)
+  volume [stream] up|down|mute|unmute|set <0-100>|status
+  ringer normal|vibrate|silent|status      modo de toque
+  media play_pause|play|pause|next|previous|stop
+  brightness set <0-100>|status            brilho
+  rotate on|off|status                     rotacao automatica
+  dnd on|off|status                        nao perturbe
+  settings <tela>                          abre tela de Configuracoes (lista)
+  vibrate [ms]                             vibra (alerta tatil)
+  notifications | quicksettings | lock     acoes globais do Android
   end                                      encerra a sessao
   help                                     mostra esta lista
   quit                                     encerra a sessao e sai"""
@@ -251,11 +298,86 @@ def parse_command(args):
             return {"cmd": "assist_open",
                     "settings_action": target[len("settings:"):]}
         return {"cmd": "assist_open", "package": target}
+    if name in ("notifications", "quicksettings", "lock"):
+        return {"cmd": "assist_" + name}
+    if name == "flashlight":
+        mode = args[1].lower() if len(args) > 1 else "status"
+        if mode not in ("on", "off", "toggle", "status") or len(args) > 2:
+            raise ValueError("uso: flashlight on|off|toggle|status")
+        return {"cmd": "assist_flashlight", "mode": mode}
+    if name == "volume":
+        rest = [a.lower() for a in args[1:]]
+        stream = "music"
+        if rest and rest[0] in ("music", "ring", "notification", "alarm"):
+            stream, rest = rest[0], rest[1:]
+        if not rest:
+            return {"cmd": "assist_volume", "stream": stream, "op": "status"}
+        op = rest[0]
+        if op in ("up", "down", "mute", "unmute", "status") and len(rest) == 1:
+            return {"cmd": "assist_volume", "stream": stream, "op": op}
+        if op == "set" and len(rest) == 2:
+            percent = int(rest[1])
+            if not 0 <= percent <= 100:
+                raise ValueError("percentual fora de 0-100")
+            return {"cmd": "assist_volume", "stream": stream,
+                    "op": "set", "percent": percent}
+        raise ValueError(
+            "uso: volume [music|ring|notification|alarm] "
+            "up|down|mute|unmute|set <0-100>|status")
+    if name == "ringer":
+        mode = args[1].lower() if len(args) > 1 else "status"
+        if mode not in ("normal", "vibrate", "silent", "status") \
+                or len(args) > 2:
+            raise ValueError("uso: ringer normal|vibrate|silent|status")
+        return {"cmd": "assist_ringer", "mode": mode}
+    if name == "media":
+        action = args[1].lower() if len(args) > 1 else ""
+        if action not in ("play_pause", "play", "pause", "next",
+                          "previous", "stop") or len(args) != 2:
+            raise ValueError(
+                "uso: media play_pause|play|pause|next|previous|stop")
+        return {"cmd": "assist_media", "action": action}
+    if name == "brightness":
+        rest = [a.lower() for a in args[1:]]
+        if not rest or rest == ["status"]:
+            return {"cmd": "assist_brightness", "op": "status"}
+        if len(rest) == 2 and rest[0] == "set":
+            percent = int(rest[1])
+            if not 0 <= percent <= 100:
+                raise ValueError("percentual fora de 0-100")
+            return {"cmd": "assist_brightness", "op": "set",
+                    "percent": percent}
+        raise ValueError("uso: brightness set <0-100>|status")
+    if name == "rotate":
+        mode = args[1].lower() if len(args) > 1 else "status"
+        if mode not in ("on", "off", "status") or len(args) > 2:
+            raise ValueError("uso: rotate on|off|status")
+        return {"cmd": "assist_auto_rotate", "mode": mode}
+    if name == "dnd":
+        mode = args[1].lower() if len(args) > 1 else "status"
+        if mode not in ("on", "off", "status") or len(args) > 2:
+            raise ValueError("uso: dnd on|off|status")
+        return {"cmd": "assist_dnd", "mode": mode}
+    if name == "settings":
+        if len(args) != 2:
+            raise ValueError(
+                "uso: settings wifi|bluetooth|display|sound|battery|"
+                "accessibility|notifications|apps|datetime|language|"
+                "storage|about")
+        return {"cmd": "assist_open_settings",
+                "screen": args[1].lower()}
+    if name == "vibrate":
+        ms = int(args[1]) if len(args) > 1 else 300
+        if len(args) > 2 or not 50 <= ms <= 2000:
+            raise ValueError("uso: vibrate [50-2000]")
+        return {"cmd": "assist_vibrate", "duration_ms": ms}
     if name == "end":
         return {"cmd": "assist_end", "reason": "muse-ended"}
     raise ValueError(
         "comando desconhecido: %s "
-        "(use: screen, tap, swipe, type, back, home, recents, open, end)"
+        "(use: screen, tap, swipe, type, back, home, recents, open, "
+        "flashlight, volume, ringer, media, brightness, rotate, dnd, "
+        "settings, vibrate, notifications, quicksettings, lock, end)"
         % name)
 
 
@@ -270,13 +392,18 @@ class AssistSession:
     """Uma sessao de assistencia ativa: guarda session_id, session_key
     e o contador seq, e envia comandos assinados pelo relay E2E."""
 
-    def __init__(self, conn, session_id, goal, expires_in_s, token):
+    def __init__(self, conn, session_id, goal, expires_in_s, token,
+                 next_seq=None):
         self.conn = conn
         self.session_id = session_id
         self.goal = goal
         self.expires_in_s = expires_in_s
         self.session_key = derive_session_key(token, session_id)
-        self.seq = 0
+        # next_seq vem do assist-start (app novo): processo novo
+        # continua a contagem em vez de reiniciar em 1 e tomar
+        # replayed_seq. Sem ele (app antigo), comeca do zero como
+        # antes — um processo interativo por sessao.
+        self.seq = max(0, int(next_seq) - 1) if next_seq else 0
 
     def send_command(self, cmd, timeout_s=COMMAND_TIMEOUT_S):
         """Envia um comando de assistencia e espera a resposta do
@@ -304,6 +431,11 @@ class AssistSession:
                                   "assist-start"):
                 continue
             if obj.get("cmd") == wire["cmd"]:
+                # O telefone diz o proximo seq aceito: adota se for
+                # maior (outro processo avancou a contagem).
+                nxt = obj.get("next_seq")
+                if isinstance(nxt, int) and nxt - 1 > self.seq:
+                    self.seq = nxt - 1
                 return obj
             # Outro frame qualquer: ignora e segue esperando a resposta.
         raise TimeoutError(
@@ -327,6 +459,22 @@ def handle_response(resp):
     if resp.get("cmd") == "assist-ended":
         raise SessionEndedError("o telefone encerrou a sessao")
     if resp.get("ok"):
+        if resp.get("cmd") == "assist_flashlight":
+            estado = "ligada" if resp.get("state") == "on" else "desligada"
+            print("Lanterna: %s (confirmado pelo celular)." % estado)
+            return True
+        if str(resp.get("cmd", "")).startswith("assist_") and \
+                resp.get("action"):
+            partes = [str(resp["action"])]
+            for chave in ("state", "stream", "percent", "muted",
+                          "automatic", "media_action", "screen",
+                          "duration_ms"):
+                if chave in resp:
+                    partes.append("%s=%s" % (chave, resp[chave]))
+            partes.append("confirmado" if resp.get("confirmed")
+                          else "sem confirmacao do sistema")
+            print("OK direto: " + " ".join(partes))
+            return True
         dump = resp.get("dump")
         if isinstance(dump, dict):
             print(format_dump(dump))
@@ -469,7 +617,8 @@ def main(argv):
         conn.close()
         return 1
     session = AssistSession(conn, start["session_id"], start.get("goal"),
-                            start.get("expires_in_s"), token)
+                            start.get("expires_in_s"), token,
+                            next_seq=start.get("next_seq"))
     print("sessao iniciada: objetivo=%r expira em %s s"
           % (session.goal, session.expires_in_s))
     print("Comandos assinados com a chave da sessao (HMAC + seq). O "

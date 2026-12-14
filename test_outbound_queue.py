@@ -40,9 +40,9 @@ def check(name, cond, detail=""):
 
 class BridgeConnectionState(Enum):
     DISCONNECTED = ("disconnected", "Desconectado do Muse",
-                    "Desconectado do Muse")
+                    "Tentando reconectar ao servidor...")
     WAITING_PEER = ("waiting", "Aguardando o Muse...",
-                    "Aguardando o Muse conectar.")
+                    "Conectado ao servidor. Aguardando o Muse conectar.")
     CHANNEL_PENDING = ("channel_pending", "Preparando canal seguro...",
                        "Muse na sala, mas o canal criptografado ainda "
                        "não está pronto.")
