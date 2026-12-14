@@ -119,6 +119,17 @@ object AssistSession {
     val goal: String?
         @Synchronized get() = if (active) goalText else null
 
+    /** Próximo seq aceito. Vai no assist-start (e nas respostas)
+     *  para um processo novo do cliente continuar a contagem em
+     *  vez de reiniciar em 1 e tomar replayed_seq (teste real
+     *  2026-12-13). Não enfraquece o anti-replay: o seq continua
+     *  monotônico, o HMAC é verificado antes dele e o hint viaja
+     *  dentro do canal E2E — quem não tem o token não assina nada
+     *  com seq novo, e replay de comando capturado continua
+     *  recusado porque o lastSeq já passou dele. */
+    @Synchronized
+    fun nextSeq(): Long = lastSeq + 1
+
     @Synchronized
     fun remainingMs(): Long =
         if (active) (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
@@ -200,7 +211,7 @@ object AssistSession {
         if (!active) return Validation.Err("session_not_active")
         if (now >= expiresAtMs) {
             // Encerra com notificação aos listeners (assist-ended,
-            // banner, notificação): endLocked() aqui deixaria a UI e
+            // moldura, notificação): endLocked() aqui deixaria a UI e
             // o Muse sem saber que a sessão morreu.
             end("expired")
             return Validation.Err("session_not_active", "expired")
@@ -241,7 +252,7 @@ object AssistSession {
 
     /** Encerra a sessão (idempotente): limpa o estado, zera a chave,
      *  cancela os timers, remove o receiver de tela apagada, limpa o
-     *  espelho e avisa os listeners (que removem o banner e restauram
+     *  espelho e avisa os listeners (que removem a moldura e restauram
      *  a notificação). */
     fun end(reason: String) {
         val snapshot: List<Listener>

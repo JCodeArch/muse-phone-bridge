@@ -58,6 +58,18 @@ class RelayService : Service() {
          *  Reconectar parecia morto justamente quando era preciso
          *  (observado no aparelho em 2026-12-13, pós-modo avião). */
         const val ACTION_RECONNECT = "com.jonathas.musebridge.RECONNECT"
+        /** Ações de assistência que este app conhece (tela +
+         *  globais). Diretas vivem em AssistDirectActions.ACTIONS.
+         *  Fora dos dois conjuntos: unknown_action, sem executar
+         *  nada — cliente novo com app antigo falha claro e a
+         *  sessão continua. */
+        val KNOWN_ASSIST_ACTIONS = setOf(
+            "assist_screen", "assist_tap", "assist_swipe",
+            "assist_type", "assist_scroll", "assist_back",
+            "assist_home", "assist_recents", "assist_notifications",
+            "assist_quick_settings", "assist_lock", "assist_open",
+            "assist_end"
+        )
         /** Verificação de expiração da chave: de quanto em quanto
          *  tempo o expiryChecker confere a validade. Um minuto é o
          *  compromisso antigo e continua: expiração é evento raro
@@ -889,6 +901,7 @@ class RelayService : Service() {
                 put("session_id", sessionId)
                 put("goal", goal)
                 put("expires_in_s", expiresInMs / 1000)
+                put("next_seq", AssistSession.nextSeq())
             })
             setAssistNotification(true)
         }
@@ -1555,7 +1568,7 @@ class RelayService : Service() {
         val token = PairingStore(this).token()
         val url = "wss://muse-bridge-relay.jonathas-js.workers.dev/?device_id=$token"
         connecting = true
-        setStatus("connecting", "Conectando ao Muse...")
+        setStatus("connecting", "Conectando ao servidor...")
         // Guardas de identidade (P0-2): cada callback captura ESTA
         // instância de cliente e ignora o evento se ela já não for
         // o relayClient atual. Sem isso, um socket velho — fechado
@@ -1803,7 +1816,7 @@ class RelayService : Service() {
             } else {
                 ""
             }
-            setStatus("connecting", "Conectando ao Muse...$suffix")
+            setStatus("connecting", "Conectando ao servidor...$suffix")
             return
         }
         val state = BridgeConnectionState.derive(
@@ -2259,7 +2272,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 8)
+                put("version", 9)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -2303,6 +2316,7 @@ class RelayService : Service() {
                         put("session_id", id)
                         put("goal", g)
                         put("expires_in_s", AssistSession.remainingMs() / 1000)
+                        put("next_seq", AssistSession.nextSeq())
                     })
                 }
                 // O serviço pode ter reiniciado no meio da sessão
@@ -3474,6 +3488,23 @@ class RelayService : Service() {
         "move" -> "mover/renomear"
         "delete" -> "apagar"
         "search" -> "buscar arquivo"
+        "assist_flashlight" -> "lanterna (comando direto)"
+        "assist_volume" -> "volume (comando direto)"
+        "assist_ringer" -> "modo de toque (comando direto)"
+        "assist_media" -> "mídia (comando direto)"
+        "assist_brightness" -> "brilho (comando direto)"
+        "assist_auto_rotate" -> "rotação automática (comando direto)"
+        "assist_dnd" -> "não perturbe (comando direto)"
+        "assist_open_settings" -> "abrir Configurações (comando direto)"
+        "assist_vibrate" -> "vibrar (comando direto)"
+        "assist_screen" -> "ler a tela (assistência)"
+        "assist_tap" -> "tocar na tela (assistência)"
+        "assist_swipe" -> "arrastar na tela (assistência)"
+        "assist_type" -> "digitar na tela (assistência)"
+        "assist_open" -> "abrir app/tela (assistência)"
+        "assist_back", "assist_home", "assist_recents",
+        "assist_notifications", "assist_quick_settings",
+        "assist_lock", "assist_end" -> "ação de assistência"
         // Ação vem do peer: nunca crua no Histórico (injeção de
         // texto/linha falsa), só o nome seguro e truncado.
         else -> "comando ${safeCmd(action).take(40)}"
@@ -3843,6 +3874,7 @@ class RelayService : Service() {
                 put("cmd", action)
                 put("error", code)
                 if (detail.isNotEmpty()) put("detail", detail)
+                put("next_seq", AssistSession.nextSeq())
             })
         }
         // 1. Sessão/HMAC/seq/rate limit.
@@ -3858,6 +3890,7 @@ class RelayService : Service() {
                     put("cmd", action)
                     put("error", v.code)
                     if (v.detail.isNotEmpty()) put("detail", v.detail)
+                    put("next_seq", AssistSession.nextSeq())
                 })
                 return
             }
@@ -3869,6 +3902,50 @@ class RelayService : Service() {
         if (!AssistSession.isUnlocked(this) || !AssistSession.isScreenOn(this)) {
             AssistSession.end("screen_locked")
             refuse("session_not_active", "screen_locked")
+            return
+        }
+        // 2b. Comandos diretos do sistema (AssistDirectActions,
+        // registro fechado): configurações/atividades do Android
+        // por API pública, sem depender da tela em primeiro plano
+        // (o painel rápido é ilegível pela acessibilidade — foi o
+        // que travou a lanterna em 2026-12-13). Mesmo envelope
+        // validado acima, audit encadeado, pulso da moldura como
+        // sinal visual e SEM dump de tela na resposta (não há
+        // tela envolvida; despejar a atual só vazaria conteúdo).
+        if (AssistDirectActions.isDirect(action)) {
+            val result = AssistDirectActions.execute(this, action, cmd)
+            val ok = result.optBoolean("ok", false)
+            val error = result.optString("error", "")
+            AssistAuditLog.log(
+                this, sessionId, action, fgPackage,
+                result.optString("state", result.optString("screen", "")),
+                if (ok) "ok" else "error:$error"
+            )
+            if (ok) {
+                AssistBridge.flashControlFrame()
+                ActivityLog.log(
+                    this,
+                    "Comando direto executado: ${commandLabel(action)}."
+                )
+            }
+            val response = org.json.JSONObject().apply {
+                put("cmd", action)
+                put("session_id", sessionId)
+            }
+            val keys = result.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                response.put(k, result.get(k))
+            }
+            response.put("next_seq", AssistSession.nextSeq())
+            sendBlobJson(response)
+            return
+        }
+        // 2c. Ação de assistência desconhecida (cliente mais novo
+        // que o app): recusa clara, sessão intacta — nunca cai no
+        // serviço de acessibilidade nem devolve dump.
+        if (action !in KNOWN_ASSIST_ACTIONS) {
+            refuse("unknown_action", action.take(40))
             return
         }
         // 3. Pacote em primeiro plano não bloqueado e sem diálogo de
@@ -3946,6 +4023,7 @@ class RelayService : Service() {
             val k = keys.next()
             response.put(k, result.get(k))
         }
+        response.put("next_seq", AssistSession.nextSeq())
         // Dump compacto novo, do estado depois da ação (o Muse decide
         // o próximo passo com a tela atual). Sem dump se a sessão
         // morreu no meio da ação.

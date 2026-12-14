@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             "connected" -> "Conectado ao Muse"
             "waiting" -> "Aguardando o Muse..."
             "channel_pending" -> "Preparando canal seguro..."
-            "connecting" -> "Conectando ao Muse..."
+            "connecting" -> "Conectando ao servidor..."
             else -> "Desconectado do Muse"
         }
         // Motivo do status, na tela: sem ele, um "Desconectado" não
@@ -680,7 +680,12 @@ class MainActivity : AppCompatActivity() {
                 "o Muse vê o que estiver na tela da sessão; ele nunca " +
                 "mexe em banco, senha ou pagamento, nunca envia mensagem em " +
                 "seu nome, e antes de tocar em qualquer lugar mostra um " +
-                "indicador (um círculo com um ponto) onde vai clicar.\n\n" +
+                "indicador (um círculo com um ponto) onde vai clicar. " +
+                "Durante a sessão, uma moldura roxa animada ao redor da " +
+                "tela mostra que o Muse está no controle, com um botão " +
+                "PARAR no canto. Configurações do Android (lanterna, " +
+                "volume, brilho etc.) ele pode ajustar por comando direto, " +
+                "sem abrir menus.\n\n" +
                 "A chave de pareamento pode ter validade: na aba Chave você " +
                 "escolhe por quanto tempo o Muse pode acessar (1 hora, 6 horas, 1 dia, " +
                 "7 dias, 30 dias ou sem expiração), e vê a contagem regressiva. " +

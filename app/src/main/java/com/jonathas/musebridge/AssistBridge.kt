@@ -73,6 +73,14 @@ object AssistBridge {
         return result ?: errorResult("timeout", "action=$action")
     }
 
+    /** Sinal visual de ação direta executada (pulso da moldura).
+     *  Acessório: sem serviço vivo, nada acontece. */
+    fun flashControlFrame() {
+        try {
+            service?.flashControlFrame()
+        } catch (_: Exception) { /* acessório */ }
+    }
+
     fun errorResult(error: String, detail: String = ""): JSONObject =
         JSONObject().apply {
             put("ok", false)

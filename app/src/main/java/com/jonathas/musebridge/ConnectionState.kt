@@ -41,10 +41,17 @@ enum class BridgeConnectionState(
     // tentativa em si é escrito direto pelo connect(), porque
     // "tentando" é um fato do momento, não um estado derivável
     // dos três booleanos).
+    // Sem socket: ou ainda tentando (backoff de reconnect) ou
+    // caiu. O detalhe diz "tentando reconectar" para distinguir
+    // do WAITING_PEER (conectado ao servidor, falta o Muse) —
+    // ambiguidade relatada em 2026-12-14: o toast do Reconectar
+    // sumia e o "Aguardando o Muse..." parecia desconectado.
+    // Causas definitivas (chave expirada) escrevem detalhe
+    // próprio por cima, sem passar pelo derive.
     DISCONNECTED(
         statusKey = "disconnected",
         bigLabel = "Desconectado do Muse",
-        detailBase = "Desconectado do Muse"
+        detailBase = "Tentando reconectar ao servidor..."
     ),
 
     // Socket aberto, mas o Muse não entrou na sala: o caminho
@@ -52,7 +59,7 @@ enum class BridgeConnectionState(
     WAITING_PEER(
         statusKey = "waiting",
         bigLabel = "Aguardando o Muse...",
-        detailBase = "Aguardando o Muse conectar."
+        detailBase = "Conectado ao servidor. Aguardando o Muse conectar."
     ),
 
     // Muse na sala, mas a troca de chaves ainda não completou

@@ -35,16 +35,16 @@ import org.json.JSONObject
  *
  * O indicador de toque aparece ~400 ms ANTES do toque (para o
  * Jonathas ver onde o Muse vai clicar), pulsa durante o toque e some
- * ~300 ms depois. O banner da sessão é mostrado/escondido pelo
+ * ~300 ms depois. A moldura da sessão é mostrada/escondida pelo
  * listener do AssistSession.
  *
  * A sessão morre junto com o serviço: onUnbind/onDestroy encerram a
- * sessão (serviço desativado), removem banner e indicador.
+ * sessão (serviço desativado), removem moldura e indicador.
  */
 class MuseAssistService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private lateinit var banner: AssistBanner
+    private lateinit var controlFrame: AssistControlFrame
     private lateinit var touchIndicator: AssistTouchIndicator
 
     /** Pacote em primeiro plano (último TYPE_WINDOW_STATE_CHANGED). */
@@ -60,12 +60,12 @@ class MuseAssistService : AccessibilityService() {
 
     private val sessionListener = object : AssistSession.Listener {
         override fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long) {
-            mainHandler.post { banner.show() }
+            mainHandler.post { controlFrame.show() }
         }
 
         override fun onSessionEnded(reason: String) {
             mainHandler.post {
-                banner.hide()
+                controlFrame.hide()
                 touchIndicator.hide()
             }
         }
@@ -73,15 +73,15 @@ class MuseAssistService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        banner = AssistBanner(this) { AssistSession.end("user_stop") }
+        controlFrame = AssistControlFrame(this) { AssistSession.end("user_stop") }
         touchIndicator = AssistTouchIndicator(this)
         AssistBridge.set(this)
         AssistSession.addListener(sessionListener)
         // Se o processo morreu no meio de uma sessão, o estado em
         // memória se foi; o espelho em prefs pode dizer "ativa", mas
-        // sem sessão viva não há o que mostrar. O banner só aparece
+        // sem sessão viva não há o que mostrar. A moldura só aparece
         // em onSessionStarted de uma sessão nova.
-        if (AssistSession.isActive) banner.show()
+        if (AssistSession.isActive) controlFrame.show()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -106,12 +106,22 @@ class MuseAssistService : AccessibilityService() {
         AssistSession.removeListener(sessionListener)
         AssistBridge.clear(this)
         try {
-            banner.hide()
+            controlFrame.hide()
         } catch (_: Exception) { /* serviço morrendo */ }
         try {
             touchIndicator.hide()
         } catch (_: Exception) { /* serviço morrendo */ }
         super.onDestroy()
+    }
+
+    /** Pulso breve da moldura quando uma ação direta executa
+     *  (lanterna, volume...): sinal visual sem toque na tela. */
+    fun flashControlFrame() {
+        mainHandler.post {
+            try {
+                controlFrame.flash()
+            } catch (_: Exception) { /* moldura acessória */ }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -141,6 +151,21 @@ class MuseAssistService : AccessibilityService() {
                 "assist_back" -> doneOnce(globalAction(GLOBAL_ACTION_BACK))
                 "assist_home" -> doneOnce(globalAction(GLOBAL_ACTION_HOME))
                 "assist_recents" -> doneOnce(globalAction(GLOBAL_ACTION_RECENTS))
+                "assist_notifications" ->
+                    doneOnce(globalAction(GLOBAL_ACTION_NOTIFICATIONS))
+                "assist_quick_settings" ->
+                    doneOnce(globalAction(GLOBAL_ACTION_QUICK_SETTINGS))
+                // Bloquear a tela encerra a sessão (tela apagada):
+                // é o objetivo em si quando o Jonathas pede.
+                "assist_lock" -> doneOnce(
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        globalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                    } else {
+                        AssistBridge.errorResult(
+                            "action_blocked", "lock_unsupported"
+                        )
+                    }
+                )
                 "assist_open" -> doneOnce(open(params))
                 else -> doneOnce(AssistBridge.errorResult("unknown_action", action))
             }
@@ -553,7 +578,7 @@ class MuseAssistService : AccessibilityService() {
     }
 
     /** Nenhuma janela de overlay de outro pacote por cima da janela
-     *  ativa. O banner e o indicador do próprio Bridge são
+     *  ativa. A moldura, a pílula PARAR e o indicador do próprio Bridge são
      *  TYPE_ACCESSIBILITY_OVERLAY do próprio pacote e não contam. */
     private fun overlayDetected(expectedPackage: String): Boolean {
         val wins = try {
