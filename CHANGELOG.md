@@ -2,6 +2,25 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Gate do hello-ok (defeito no aparelho, 2026-12-13 noite)
+
+> Build #217 no aparelho: ciclo de ~2 min "Conectado ao
+> servidor." → watchdog "sem resposta do servidor", presença
+> online e Muse dando timeout na troca de chaves. Causa: o
+> `RelayClient` anunciava "connected" no `onOpen` (socket aberto
+> + hello enfileirado), sem esperar o `hello-ok` — sem nenhum
+> frame de volta, o app se julgava conectado ("Aguardando o
+> Muse..."), a presença era renovada pelo hello de cada ciclo
+> de ~80 s (expira em 120 s) e o backoff zerava a cada `onOpen`.
+> Correção: "connected" só depois do `hello-ok`, com prazo de
+> 10 s e razão própria no Histórico ("servidor não confirmou a
+> conexão"); backoff não zera sem confirmação; detalhe durante
+> o backoff diz "Tentando reconectar..."; troca de cliente e
+> rede perdida abortam o socket anterior (`cancel()`, sem zumbi
+> esperando eco de close) e o `OkHttpClient` descartado é
+> desligado (dispatcher + pool). Regressão:
+> `test_hello_ok_gate.py`.
+
 ## [Unreleased] — Correção de compilação ListedFile (2026-12-13)
 
 > A CI (build #211) provou que a F-17 deletou `FileListing.kt`
