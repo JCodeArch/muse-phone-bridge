@@ -737,7 +737,9 @@ class RelayService : Service() {
                         val previousClient = relayClient
                         relayClient = null
                         try {
-                            previousClient?.disconnect()
+                            // Sem rede o socket não responde ao
+                            // close: aborta (ver RelayClient.disconnect).
+                            previousClient?.disconnect(abort = true)
                         } catch (_: Exception) { /* já morto */ }
                         serverConnected = false
                         museOnline = false
@@ -1519,7 +1521,10 @@ class RelayService : Service() {
         // estado da conexão que está nascendo.
         val previousClient = relayClient
         relayClient = null
-        try { previousClient?.disconnect() } catch (_: Exception) { /* já morto */ }
+        // Abort, não close limpo: o cliente substituído pode ser
+        // half-open (é o motivo da troca) e o close(1000) o
+        // deixava zumbi esperando um eco que nunca vem.
+        try { previousClient?.disconnect(abort = true) } catch (_: Exception) { /* já morto */ }
         // Cancela o reenvio de troca de chaves da época anterior
         // (P1-3): canal novo, contagem nova — o reenvio só volta
         // quando o Muse entrar na sala nesta época. Cobre também
@@ -1618,6 +1623,8 @@ class RelayService : Service() {
                                 // em relay/watchdog/hello/ping; o
                                 // Histórico é do usuário.
                                 val friendly = when {
+                                    "sem confirmação" in masked ->
+                                        "servidor não confirmou a conexão"
                                     "watchdog" in masked ||
                                         "half-open" in masked ->
                                         "sem resposta do servidor"
@@ -1663,6 +1670,16 @@ class RelayService : Service() {
                         cancelKeyExchangeRetry(resetCount = false)
                         updateConnectionStatus()
                         scheduleReconnect()
+                        // Durante o backoff a tela diz que está
+                        // tentando reconectar — não "Aguardando o
+                        // Muse" (defeito de 2026-12-13: ciclos de
+                        // socket morto se disfarçavam de espera
+                        // saudável). O estado continua o derivado
+                        // (disconnected) e o sufixo da fila entra
+                        // pelo setTransientDetail.
+                        setTransientDetail(
+                            "Conexão com o servidor perdida. Tentando reconectar..."
+                        )
                     }
                     else -> setStatus("connecting", "Conexão: $status")
                 }

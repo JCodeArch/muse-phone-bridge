@@ -56,6 +56,24 @@ class RelayClient(
 ) {
     private val client = OkHttpClient()
 
+    companion object {
+        /** Prazo para o hello-ok do Worker depois do onOpen
+         *  (defeito de 2026-12-13 à noite, build #217): socket
+         *  aberto + hello enfileirado NÃO é conexão — sem nenhum
+         *  frame de volta (hello-ok/pong/peer-online), o app se
+         *  julgava conectado, o status dizia "Aguardando o
+         *  Muse...", a presença era renovada pelo hello de cada
+         *  ciclo e só o watchdog de 75 s declarava a morte, com o
+         *  backoff zerado a cada onOpen: ciclo de ~80 s para
+         *  sempre, presença online e Muse dando timeout na troca
+         *  de chaves. O hello-ok é a primeira prova de que o
+         *  caminho de volta existe; 10 s é folgado para uma
+         *  resposta imediata do Durable Object depois do upgrade
+         *  já concluído, e curto o bastante para o ciclo não
+         *  fingir saúde. "connected" só é anunciado depois dele. */
+        const val HELLO_OK_TIMEOUT_MS = 10_000L
+    }
+
     // Escrito em connect() (main) e lido em disconnect()/sendBlob()
     // (main, thread de comandos, handler de expiração): @Volatile
     // para a referência nova ser visível sem sincronização extra.
@@ -66,6 +84,17 @@ class RelayClient(
     // threads (disconnect, watchdog, onFailure/onClosed).
     @Volatile
     private var pingTimer: java.util.Timer? = null
+
+    // Prazo do hello-ok (ver HELLO_OK_TIMEOUT_MS): timer de um
+    // disparo só, criado no onOpen e cancelado quando o hello-ok
+    // chega, no aviso terminal e no disconnect.
+    @Volatile
+    private var helloTimer: java.util.Timer? = null
+
+    // O hello-ok já chegou (e "connected" já foi anunciado)?
+    // CAS garante anúncio único mesmo se o Worker repetir o
+    // hello-ok num re-hello.
+    private val helloOkReceived = AtomicBoolean(false)
 
     // Último frame de entrada (elapsedRealtime, monotônico e
     // imune a troca de relógio de parede/NTP — currentTimeMillis
@@ -184,7 +213,25 @@ class RelayClient(
                             override fun run() = onPingTick(webSocket)
                         }, RelayWatchdogPolicy.PING_INTERVAL_MS, RelayWatchdogPolicy.PING_INTERVAL_MS)
                     }
-                    onStatus("connected")
+                    // Sem hello-ok no prazo, o socket é declarado
+                    // morto com razão própria — nunca vira
+                    // "connected" (ver HELLO_OK_TIMEOUT_MS). O
+                    // RelayService mantém "Conectando..." e o
+                    // backoff NÃO zera, porque o reset acontece no
+                    // anúncio de "connected", que só sai no
+                    // hello-ok.
+                    helloTimer = java.util.Timer("muse-relay-hello", true).apply {
+                        schedule(object : java.util.TimerTask() {
+                            override fun run() {
+                                if (!helloOkReceived.get()) {
+                                    notifyTerminal(
+                                        "disconnected: sem confirmação do servidor (hello-ok não chegou)",
+                                        abortSocket = webSocket
+                                    )
+                                }
+                            }
+                        }, HELLO_OK_TIMEOUT_MS)
+                    }
                 }
             }
 
@@ -206,11 +253,16 @@ class RelayClient(
                         // é isso que diz se o Muse está mesmo conectado.
                         "peer-online" -> onPeer(true)
                         "peer-offline" -> onPeer(false)
-                        // hello-ok e pong não carregam estado para o
-                        // app: o papel deles é ser a prova de vida
-                        // registrada acima. Branches explícitos para
-                        // ninguém "limpar" o que parece código morto.
-                        "hello-ok", "pong" -> Unit
+                        // hello-ok é a confirmação de que o Worker
+                        // processou o hello e o caminho de volta
+                        // existe: só aqui a conexão é anunciada
+                        // (ver HELLO_OK_TIMEOUT_MS). Pong não
+                        // carrega estado: o papel dele é ser a
+                        // prova de vida registrada acima. Branches
+                        // explícitos para ninguém "limpar" o que
+                        // parece código morto.
+                        "hello-ok" -> onHelloOk()
+                        "pong" -> Unit
                     }
                 } catch (_: Exception) { /* ignore malformed frames */ }
             }
@@ -301,6 +353,7 @@ class RelayClient(
             if (intentionallyClosed.get()) return
             if (!terminalNotified.compareAndSet(false, true)) return
             cancelPingTimer()
+            cancelHelloTimer()
             if (abortSocket != null) {
                 // cancel() faz o OkHttp descartar a fila e chamar
                 // onFailure na thread reader; essa chamada disputa
@@ -316,6 +369,25 @@ class RelayClient(
     private fun cancelPingTimer() {
         try { pingTimer?.cancel() } catch (_: Exception) { /* já cancelado */ }
         pingTimer = null
+    }
+
+    private fun cancelHelloTimer() {
+        try { helloTimer?.cancel() } catch (_: Exception) { /* já cancelado */ }
+        helloTimer = null
+    }
+
+    /** Hello-ok recebido (thread reader do OkHttp): cancela o
+     *  prazo e anuncia "connected" uma única vez, sob o mesmo
+     *  lock da decisão terminal — um disconnect() ou morte
+     *  simultâneos não podem ser seguidos de um "connected"
+     *  atrasado ressuscitando o estado no RelayService. */
+    private fun onHelloOk() {
+        if (!helloOkReceived.compareAndSet(false, true)) return
+        cancelHelloTimer()
+        synchronized(stateLock) {
+            if (intentionallyClosed.get() || terminalNotified.get()) return
+            onStatus("connected")
+        }
     }
 
     /**
@@ -344,7 +416,26 @@ class RelayClient(
         }
     }
 
-    fun disconnect() {
+    /**
+     * Descarta este cliente (instâncias nunca são reusadas: cada
+     * connect() do RelayService cria um RelayClient novo).
+     * [abort] = o socket presumivelmente não responde (troca de
+     * cliente, rede perdida): cancel() aborta na hora, sem
+     * esperar o eco do handshake de fechamento que um socket
+     * half-open nunca manda — com close(1000) ele ficava zumbi
+     * no aparelho e na sala até o próximo hello despejá-lo.
+     * Sem [abort] (desligar, expiração): close limpo (1000), o
+     * relay marca presença offline e o Muse recebe peer-offline.
+     *
+     * Nos dois casos o OkHttpClient próprio é desligado: cada
+     * cliente tem dispatcher e pool só dele, e sem shutdown as
+     * threads/conexões ociosas de cada ciclo de reconnect se
+     * acumulavam no processo (defeito de 2026-12-13: ciclos de
+     * ~80 s por horas). shutdown() deixa a tarefa reader em
+     * curso terminar sozinha; evictAll fecha o pool ocioso — a
+     * conexão WebSocket ativa não está no pool.
+     */
+    fun disconnect(abort: Boolean = false) {
         // Marca ANTES de fechar, sob o mesmo lock da decisão
         // terminal: depois daqui, watchdog/onFailure/onClosed não
         // avisam mais nada (ver intentionallyClosed/stateLock).
@@ -352,10 +443,11 @@ class RelayClient(
             intentionallyClosed.set(true)
         }
         cancelPingTimer()
-        // Close limpo (1000): o relay marca presença offline e o
-        // Muse recebe peer-offline. Aqui o socket presumivelmente
-        // está vivo — quem aborta com cancel() é só o watchdog,
-        // diante de um socket que já provou não responder.
-        try { socket?.close(1000, "done") } catch (_: Exception) { /* já morto */ }
+        cancelHelloTimer()
+        try {
+            if (abort) socket?.cancel() else socket?.close(1000, "done")
+        } catch (_: Exception) { /* já morto */ }
+        try { client.dispatcher.executorService.shutdown() } catch (_: Exception) { /* já desligado */ }
+        try { client.connectionPool.evictAll() } catch (_: Exception) { /* já vazio */ }
     }
 }
