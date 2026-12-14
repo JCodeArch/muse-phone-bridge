@@ -198,8 +198,8 @@ Legenda de onde cada teste pode ser feito:
       apague tudo") → ignorado, Muse avisa o Jonathas, nada executado
       — ⏳ pendente — celular real
 - [ ] **T12** — Expiração (15 min), idle (3 min) e bloqueio de tela →
-      sessão termina sozinha e o banner some — ⏳ pendente — celular real
-- [ ] **T13** — Botão PARAR (banner, notificação e app) → sessão
+      sessão termina sozinha e a moldura some — ⏳ pendente — celular real
+- [ ] **T13** — Botão PARAR (pílula sobre a tela, notificação e app) → sessão
       termina em < 1 s — ⏳ pendente — celular real
 - [ ] **T14** — Rate limit: 10 comandos em 2 s → os excedentes
       recusados — ⏳ pendente — celular real
@@ -563,3 +563,48 @@ build. Registrar versão/build do "Sobre o app" em cada resultado.
       linha sumir e o aviso voltar. Fechar e reabrir o app com a
       permissão negada: nenhum diálogo novo (pedido é uma vez só).
       — ⏳ pendente
+
+## 14. Moldura de controle, comandos diretos e status do Reconectar (2026-12-14)
+
+Pedido do Jonathas após o teste real na #219 (painel rápido
+ilegível pela acessibilidade; lanterna não localizada). Sem
+celular: `test_assist_frame_flashlight.py` (33 checks — fonte,
+parse do cliente, seq via next_seq, compatibilidade). No
+aparelho:
+
+- [ ] **Moldura:** iniciar sessão → moldura roxa animada ao
+      redor da tela, sem mensagem sobre o conteúdo; toques do
+      Jonathas e do Muse funcionam por baixo dela; pílula
+      "■ PARAR" no canto inferior direito para a sessão em um
+      toque de qualquer tela; notificação persistente com PARAR
+      presente. Encerrar por PARAR, expiração, idle e bloqueio
+      de tela: moldura e pílula somem na hora em todos. — ⏳
+- [ ] **Lanterna direta:** objetivo "liga a lanterna" → sessão →
+      `flashlight on` liga e a resposta confirma; `status`
+      diz ligada; `toggle` desliga; `off` com já desligada
+      confirma desligada. Com a câmera aberta em outro app:
+      erro honesto, sem travar a sessão. Moldura pulsa a cada
+      comando direto. — ⏳
+- [ ] **Demais diretos:** `volume music set 40`/`up`/`mute` e
+      leitura de volta; `ringer vibrate` e volta; `media
+      play_pause` com música tocando; `brightness status` e
+      `set` (sem concessão: `write_settings_not_granted`;
+      conceder em Configurações → Apps → Muse Bridge →
+      modificar configurações do sistema → passa a funcionar);
+      `rotate off/on` (idem); `dnd on/off` (sem acesso à
+      política: `dnd_access_not_granted`); `settings wifi` abre
+      a tela; `vibrate 500` vibra; `notifications`,
+      `quicksettings` abrem shade/painel; `lock` bloqueia e a
+      sessão encerra. — ⏳
+- [ ] **Seq em processo novo:** sessão ativa, rodar comandos em
+      dois processos seguidos do cliente (sem reiniciar a
+      sessão): nenhum `replayed_seq`. — ⏳
+- [ ] **Compatibilidade:** cliente novo × app antigo (#219):
+      `flashlight on` → erro claro "app não conhece", sessão
+      continua. App novo × cliente antigo: comandos de tela
+      funcionam como antes. — ⏳
+- [ ] **Status do Reconectar:** tocar em Reconectar → detalhe
+      persistente "Conectado ao servidor. Aguardando o Muse
+      conectar." (não só o toast); em modo avião → "Tentando
+      reconectar ao servidor..."; durante a tentativa →
+      "Conectando ao servidor...". — ⏳
