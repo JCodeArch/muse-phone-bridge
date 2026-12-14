@@ -22,6 +22,16 @@
     <!-- Diálogo do sistema para isentar o app da otimização de bateria
          (botão "Manter sempre ativo" na aba Início). -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Comandos diretos de assistência (2026-12-14): permissões
+         NORMAIS (concedidas na instalação, sem diálogo) para
+         lanterna (setTorchMode não exige CAMERA), volume/modo de
+         toque e vibração. Nenhuma permissão perigosa nova;
+         brilho/rotação e não perturbe dependem de concessões
+         especiais que o usuário faz (ou não) nas Configurações —
+         o app só checa e recusa com erro honesto. -->
+    <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:allowBackup="false"
