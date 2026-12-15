@@ -35,10 +35,31 @@ const STALE_MUSE_MS = 60_000; // silence after which a muse socket counts as dea
 // record for that watch_id in a second Durable Object instance of
 // the same class (id "watch:<watch_id>"), updated on phone hello /
 // heartbeat ping / socket close. Anyone can ask
-// GET /presence/<watch_id> and get {"online": true/false} — the
-// answer is just a boolean, it grants no access and reveals nothing
-// else. The watch_id never reveals the pairing token: the token
-// room and the watch room are different Durable Object ids.
+// GET /presence/<watch_id> and get {"online": bool, "assist": bool}
+// — the answer is just two booleans, it grants no access and
+// reveals nothing else. The watch_id never reveals the pairing
+// token: the token room and the watch room are different Durable
+// Object ids.
+//
+// Assist signal (2026-12-14): the phone also sends a boolean
+// assist_active in its hello and pings (plus an immediate ping
+// when a remote-assistance session starts/ends, so the signal does
+// not wait for the 25 s heartbeat). It rides the same presence
+// record, so Muse can learn "a session is waiting" without the
+// user coming to the chat to say so. ONLY the boolean ever reaches
+// this Worker: the session goal and id stay inside the E2E channel
+// (assist-start blob), which this Worker forwards as opaque bytes.
+// Only the current phone socket in the token room can set it (muse
+// hellos/pings never touch presence, superseded phone sockets are
+// closed before they can ping, external presence writes are F-06
+// 404s). assist is only ever true together with a fresh online
+// record: same freshness window, phone socket close flips both
+// false, and a record that ages out (half-open death, no close)
+// flips both false on read. An older app that never sends the
+// field reads as assist false; an older Worker ignores the extra
+// field in hello/ping (it only rejects unknown message types), so
+// app and Worker can deploy in any order — but the signal only
+// works once both are new.
 //
 // Deploy: wrangler deploy   (or connect the repo in the dashboard)
 
@@ -115,8 +136,11 @@ export class RelayRoom {
   }
 
   // Fire-and-forget: a failed presence write must never break the
-  // relay itself. Called on phone hello / ping / close.
-  updatePresence(online) {
+  // relay itself. Called on phone hello / ping / close. `assist`
+  // is the phone-reported session boolean; it is forced false
+  // whenever online is false, so the stored record can never claim
+  // a session on an offline phone.
+  updatePresence(online, assist = false) {
     const stub = this.presenceStub();
     if (!stub) return;
     const p = stub.fetch(new Request("http://internal/internal/presence", {
@@ -131,7 +155,7 @@ export class RelayRoom {
         // reopening the forgeable-presence hole.
         "x-muse-bridge-internal": "presence-write",
       },
-      body: JSON.stringify({ online }),
+      body: JSON.stringify({ online, assist: online === true && assist === true }),
     })).catch(() => {});
     if (this.state.waitUntil) {
       try { this.state.waitUntil(p); } catch { /* ignore */ }
@@ -159,14 +183,24 @@ export class RelayRoom {
       }
       await this.state.storage.put("presence", {
         online: body.online === true,
+        // Strict boolean, and never true while offline. A write
+        // without the field (older token room) stores false.
+        assist: body.online === true && body.assist === true,
         updated_at: Date.now(),
       });
       return new Response("ok");
     }
     // Presence read: GET /presence/<watch_id> on this instance
-    // returns {"online": true/false}. A record is only "online"
-    // while fresh: if the phone died without a clean close, the
-    // record ages out on its own (the phone pings every 25 s).
+    // returns {"online": bool, "assist": bool}. A record is only
+    // "online" while fresh: if the phone died without a clean
+    // close, the record ages out on its own (the phone pings
+    // every 25 s). assist shares that exact window (no separate,
+    // shorter one): the same hello/ping refreshes both, and the
+    // app pings immediately on session start/end, so a shorter
+    // window would only add false "session ended" reads during
+    // Doze/HyperOS ping suspension without making the true signal
+    // any fresher. Records written before the assist field
+    // existed have no `assist` and read as false.
     if (url.pathname.startsWith("/presence/")) {
       const rec = (await this.state.storage.get("presence")) || {
         online: false,
@@ -174,7 +208,10 @@ export class RelayRoom {
       };
       const fresh = rec.online === true &&
         (Date.now() - (rec.updated_at || 0) < PRESENCE_MAX_AGE_MS);
-      return new Response(JSON.stringify({ online: fresh }), {
+      return new Response(JSON.stringify({
+        online: fresh,
+        assist: fresh && rec.assist === true,
+      }), {
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -317,7 +354,10 @@ export class RelayRoom {
         if (this.sockets.has("muse")) {
           ws.send(JSON.stringify({ type: "peer-online" }));
         }
-        this.updatePresence(true);
+        // Assist boolean from the phone hello (strict true only;
+        // missing/non-boolean from an older app = false). A muse
+        // hello never reaches this branch, so muse cannot forge it.
+        this.updatePresence(true, msg.assist_active === true);
       }
       return;
     }
@@ -338,8 +378,14 @@ export class RelayRoom {
       this.lastSeen.set(role, Date.now());
       if (msg.type === "ping") {
         // Heartbeat refreshes the presence record, so a phone that
-        // is alive never looks stale.
-        if (role === "phone") this.updatePresence(true);
+        // is alive never looks stale. The assist boolean rides
+        // along (the app also pings immediately on session
+        // start/end). Only the current phone socket gets here:
+        // muse pings skip presence entirely and superseded phone
+        // sockets were closed by the guard above.
+        if (role === "phone") {
+          this.updatePresence(true, msg.assist_active === true);
+        }
         ws.send(JSON.stringify({ type: "pong" }));
         return;
       }
@@ -376,10 +422,11 @@ export default {
     if (url.pathname.startsWith("/internal/")) {
       return new Response("not found", { status: 404 });
     }
-    // Presence check: GET /presence/<watch_id> -> {"online": bool}.
-    // No authentication: the answer is just a boolean and the
-    // watch_id grants no access. It is routed to the watch room for
-    // that id, never to a token room. Read-only: only GET.
+    // Presence check: GET /presence/<watch_id> ->
+    // {"online": bool, "assist": bool}. No authentication: the
+    // answer is just two booleans and the watch_id grants no
+    // access. It is routed to the watch room for that id, never
+    // to a token room. Read-only: only GET.
     if (url.pathname.startsWith("/presence/")) {
       if (request.method !== "GET") {
         return new Response("not found", { status: 404 });
