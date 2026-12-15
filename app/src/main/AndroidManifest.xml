@@ -32,6 +32,38 @@
     <uses-permission android:name="android.permission.FLASHLIGHT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Áudio (2026-12-14, "interessante se tivesse como passar
+         áudio também"): RECORD_AUDIO é a ÚNICA permissão perigosa
+         nova e só é pedida em tempo de execução quando o Jonathas
+         toca no botão de microfone da aba Ajuda, para ditar o
+         objetivo ANTES da sessão — nunca na abertura do app, nunca
+         durante a sessão, nunca escuta contínua. Negada, o campo
+         digitado continua funcionando. O reconhecimento é do
+         serviço de voz do SISTEMA (SpeechRecognizer): nosso código
+         não grava nem envia áudio; quem processa a fala é esse
+         serviço (no HyperOS, normalmente o do Google, que pode
+         usar a rede — ver MainActivity.startDictation). A fala do
+         Muse no celular (TTS, comando direto assist_speak) não
+         pede permissão nenhuma. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Microfone é opcional: sem ele o app instala e funciona,
+         só o ditado fica indisponível (erro honesto na tela). -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <!-- Visibilidade de pacotes (Android 11+): sem estas queries o
+         SpeechRecognizer não enxerga o serviço de reconhecimento
+         instalado e o TTS não enxerga os motores de voz. Só
+         declaram intenção de uso; não concedem acesso a nada. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
