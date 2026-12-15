@@ -608,3 +608,23 @@ aparelho:
       conectar." (não só o toast); em modo avião → "Tentando
       reconectar ao servidor..."; durante a tentativa →
       "Conectando ao servidor...". — ⏳
+
+## 15. Sessão sem chat + áudio + Ajuda redesenhada (2026-12-14)
+
+- [ ] **Sinal sem chat:** Worker novo deployado e cron de
+      assistência ligado → iniciar sessão no app sem falar no
+      chat: Muse detecta (≤~10 s), conecta, lê o objetivo do
+      assist-start e age. Encerrar → sinal cai. Presença antiga
+      continua avisando reconexão. — ⏳
+- [ ] **Ditar objetivo:** tocar Falar → pede microfone só aí;
+      falar → parcial ao vivo, texto no campo; editar e Iniciar
+      confirma. Negar permissão → mensagem honesta, digitar
+      funciona. Modo avião → erro honesto ou reconhecimento
+      offline, sem travar. — ⏳
+- [ ] **Muse fala:** `speak` fala em pt-BR no volume de mídia;
+      mudo → cliente avisa; `speak-stop` para na hora; PARAR no
+      meio da fala para e desliga; texto >500 recusado claro. — ⏳
+- [ ] **Ajuda redesenhada:** estados (aguardando/conectado/
+      atuando/falando/encerrada) batem com a realidade; objetivo
+      em destaque; contagem e barra; Parar sempre visível;
+      fonte grande não esconde o Parar; moldura+pílula iguais. — ⏳
