@@ -69,6 +69,15 @@ Comandos:
     settings wifi|bluetooth|display|sound|battery|accessibility|
              notifications|apps|datetime|language|storage|about
     vibrate [ms]
+    speak <texto...>
+        Fala o texto no celular (TTS do sistema, pt-BR, volume de
+        midia como o Jonathas deixou). Maximo 500 caracteres por
+        fala; frases curtas de orientacao. A resposta confirma o
+        INICIO da fala (confirmed=true) e traz est_seconds e o
+        volume de midia — nao confirma o fim. So dentro da sessao
+        ativa; a fala para sozinha quando a sessao encerra.
+    speak-stop
+        Para a fala atual na hora.
     notifications | quicksettings | lock
         Acoes globais do Android (shade, painel rapido, bloquear).
     end
@@ -90,6 +99,11 @@ decisoes do Jonathas §8):
   Jonathas, nao tentar outro caminho. Sem retry cego.
 - Ao final, resumir o que foi feito e encerrar a sessao com end.
 - Sem screenshot em v1: o Muse so ve o dump de texto da tela.
+- Fala no celular (speak): so frases curtas de orientacao dentro do
+  objetivo, nunca conteudo sensivel em voz alta (quem estiver perto
+  ouve), nunca senha/codigo/dado pessoal. Se a resposta disser
+  volume de midia 0 ou mudo, avise no chat que provavelmente ele
+  nao ouviu — nao repita a fala em loop.
 """
 import hashlib
 import hmac as hmac_mod
@@ -158,7 +172,15 @@ ERROR_EXPLANATIONS = {
     "dnd_access_not_granted": (
         "Nao perturbe exige acesso a politica de notificacoes no "
         "aparelho, que nao foi dado. Avise o Jonathas."),
+    "tts_unavailable": (
+        "O motor de voz (TTS) do celular esta indisponivel ou sem "
+        "voz em portugues. A sessao continua; oriente pelo chat e "
+        "avise o Jonathas. Nao tente contornar."),
 }
+
+# Teto de caracteres por fala (espelho de MAX_SPEAK_CHARS no app):
+# ~30-40 s de fala em pt-BR. Acima disso, divida em frases menores.
+MAX_SPEAK_CHARS = 500
 
 USAGE = """Comandos de assistencia (um por linha no modo interativo):
   screen                                   pede o dump da tela
@@ -176,6 +198,8 @@ USAGE = """Comandos de assistencia (um por linha no modo interativo):
   dnd on|off|status                        nao perturbe
   settings <tela>                          abre tela de Configuracoes (lista)
   vibrate [ms]                             vibra (alerta tatil)
+  speak <texto...>                         fala no celular (max. 500 caracteres)
+  speak-stop                               para a fala atual
   notifications | quicksettings | lock     acoes globais do Android
   end                                      encerra a sessao
   help                                     mostra esta lista
@@ -371,13 +395,28 @@ def parse_command(args):
         if len(args) > 2 or not 50 <= ms <= 2000:
             raise ValueError("uso: vibrate [50-2000]")
         return {"cmd": "assist_vibrate", "duration_ms": ms}
+    if name == "speak":
+        text = " ".join(args[1:]).strip()
+        if not text:
+            raise ValueError("uso: speak <texto...>")
+        if len(text) > MAX_SPEAK_CHARS:
+            raise ValueError(
+                "texto longo demais para uma fala (%d caracteres, "
+                "maximo %d): divida em frases menores"
+                % (len(text), MAX_SPEAK_CHARS))
+        return {"cmd": "assist_speak", "text": text}
+    if name in ("speak-stop", "speak_stop"):
+        if len(args) != 1:
+            raise ValueError("uso: speak-stop")
+        return {"cmd": "assist_speak_stop"}
     if name == "end":
         return {"cmd": "assist_end", "reason": "muse-ended"}
     raise ValueError(
         "comando desconhecido: %s "
         "(use: screen, tap, swipe, type, back, home, recents, open, "
         "flashlight, volume, ringer, media, brightness, rotate, dnd, "
-        "settings, vibrate, notifications, quicksettings, lock, end)"
+        "settings, vibrate, speak, speak-stop, notifications, "
+        "quicksettings, lock, end)"
         % name)
 
 
@@ -462,6 +501,26 @@ def handle_response(resp):
         if resp.get("cmd") == "assist_flashlight":
             estado = "ligada" if resp.get("state") == "on" else "desligada"
             print("Lanterna: %s (confirmado pelo celular)." % estado)
+            return True
+        if resp.get("cmd") == "assist_speak":
+            inicio = ("comecou a falar (confirmado pelo celular)"
+                      if resp.get("confirmed")
+                      else "aceita pelo motor de voz, inicio nao confirmado")
+            print("Falando no celular: %s caracteres, ~%s s, idioma %s, "
+                  "volume de midia %s%% — %s. O fim da fala nao e "
+                  "confirmado; espere a estimativa antes da proxima."
+                  % (resp.get("chars"), resp.get("est_seconds"),
+                     resp.get("language"),
+                     resp.get("media_volume_percent"), inicio))
+            if resp.get("media_muted") or \
+                    resp.get("media_volume_percent") == 0:
+                print("ATENCAO: volume de midia em 0/mudo — o Jonathas "
+                      "provavelmente NAO ouviu. Avise no chat; nao "
+                      "repita a fala em loop.")
+            return True
+        if resp.get("cmd") == "assist_speak_stop":
+            print("Fala parada (estava falando: %s)."
+                  % ("sim" if resp.get("was_speaking") else "nao"))
             return True
         if str(resp.get("cmd", "")).startswith("assist_") and \
                 resp.get("action"):

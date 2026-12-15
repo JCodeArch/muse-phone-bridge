@@ -2,6 +2,43 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Sessão sem repetir no chat + áudio + aba Ajuda redesenhada (2026-12-14)
+
+> Pedidos do Jonathas após o teste real da #225 (lanterna direta
+> confirmada; NFC aberto por comando, toque bloqueado pela
+> política): (1) não repetir no chat o pedido feito no app;
+> (2) áudio nos dois sentidos; (3) parte da sessão "muito ruim
+> visualmente", mais elaborada.
+> (1) **Sinal de sessão ativa sem conteúdo**: o app manda um
+> booleano `assist_active` no hello/ping do relay e pinga na hora
+> ao iniciar/encerrar; o Worker grava-o no registro de presença
+> (mesma rota interna F-06; só o socket phone atual sinaliza) e
+> `GET /presence/<watch_id>` devolve `{"online","assist"}`.
+> Objetivo/session_id nunca vão ao Worker — só no blob E2E.
+> Watcher irmão `muse_relay_assist_watch.py` (poll curto com
+> `--wait/--poll`, `TRANSITION_ASSIST`; cron de presença intocado):
+> com cron de 1 min `--wait 55 --poll 5`, detecção típica ≤5 s.
+> Compatível nos dois sentidos sem deploy sincronizado; ordem
+> recomendada Worker → app → cron novo; rollback do Worker basta.
+> (2) **Ditar o objetivo**: botão Falar na aba Ajuda,
+> `SpeechRecognizer` pt-BR com parciais, `RECORD_AUDIO` pedida só
+> no toque, texto cai no campo editável e ele confirma no Iniciar
+> (nunca inicia sozinho); quem reconhece é o serviço de voz do
+> sistema (HyperOS/Google, pode usar rede — declarado na tela);
+> nosso código não grava nem envia áudio. **Muse fala**:
+> `assist_speak`/`assist_speak_stop` no registro fechado (≤500
+> caracteres, TTS pt-BR no volume de mídia dele, confirma início,
+> para e desliga o motor no fim da sessão por qualquer caminho;
+> texto não entra em audit/state). Gravar e enviar áudio ao Muse:
+> desenho declarado, não implementado (consentimento por gravação
+> e protocolo de chunks ficam para depois).
+> (3) **Aba Ajuda redesenhada**: pílula de estado honesta (só
+> sinal real), objetivo em destaque, contagem com barra, Parar
+> agora vermelho sempre visível, guia some com o serviço ativo,
+> texto do fluxo novo na tela, ícones e paleta do app.
+> Instruções v10. Regressões: `test_assist_signal.py` (34),
+> `test_assist_audio.py` (71), worker hardening 56/56.
+
 ## [Unreleased] — Moldura de controle + comandos diretos do sistema (2026-12-14)
 
 > Pedidos do Jonathas após o teste real na #219: a sessão e os

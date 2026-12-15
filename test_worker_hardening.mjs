@@ -297,5 +297,129 @@ const TOKEN = "tokenteste123";
     "pongs=" + p3.ws.countOfType("pong"));
 }
 
+// ---------- assist signal: booleano sem conteúdo na presença ----------
+// O app inclui assist_active no hello/ping do phone; o Worker grava
+// só o booleano no registro de presença e GET /presence devolve
+// {online, assist}. Objetivo/session_id nunca chegam aqui.
+async function presenceFull(env, watchId) {
+  const res = await worker.fetch(
+    new Request("http://relay/presence/" + watchId), env);
+  return res.json();
+}
+{
+  const env = makeEnv();
+  // Muse não forja: hello/ping do muse com assist_active são ignorados
+  const muse = await connect(env, TOKEN);
+  await hello(muse.room, muse.ws, "muse", { assist_active: true });
+  await send(muse.room, muse.ws, { type: "ping", assist_active: true });
+  await tick();
+  let p = await presenceFull(env, WATCH);
+  check("assist: muse não forja (hello/ping ignorados)",
+    p.online === false && p.assist === false, JSON.stringify(p));
+  // App antigo: hello/ping sem o campo = assist false, online normal
+  const phone = await connect(env, TOKEN);
+  await hello(phone.room, phone.ws, "phone", { watch_id: WATCH });
+  await tick();
+  p = await presenceFull(env, WATCH);
+  check("assist: app antigo sem campo = online true, assist false",
+    p.online === true && p.assist === false, JSON.stringify(p));
+  await send(muse.room, muse.ws, { type: "ping", assist_active: true });
+  await tick();
+  p = await presenceFull(env, WATCH);
+  check("assist: ping do muse não liga assist do phone",
+    p.online === true && p.assist === false, JSON.stringify(p));
+  // Phone sinaliza no ping (início de sessão) e desliga no ping (fim)
+  await send(phone.room, phone.ws, { type: "ping", assist_active: true });
+  await tick();
+  p = await presenceFull(env, WATCH);
+  check("assist: ping do phone liga assist",
+    p.online === true && p.assist === true, JSON.stringify(p));
+  check("assist: ping com campo extra continua respondendo pong",
+    !!phone.ws.lastOfType("pong"));
+  await send(phone.room, phone.ws, { type: "ping", assist_active: false });
+  await tick();
+  p = await presenceFull(env, WATCH);
+  check("assist: ping do phone desliga assist",
+    p.online === true && p.assist === false, JSON.stringify(p));
+  // Não-booleano não liga: só `true` literal
+  await send(phone.room, phone.ws, { type: "ping", assist_active: "true" });
+  await send(phone.room, phone.ws, { type: "ping", assist_active: 1 });
+  await tick();
+  p = await presenceFull(env, WATCH);
+  check("assist: assist_active não-booleano = false",
+    p.assist === false, JSON.stringify(p));
+  // Hello do phone já carrega o estado (sessão iniciada offline /
+  // reconexão no meio da sessão)
+  const env2 = makeEnv();
+  const p2 = await connect(env2, TOKEN);
+  await hello(p2.room, p2.ws, "phone",
+    { watch_id: WATCH, assist_active: true });
+  await tick();
+  p = await presenceFull(env2, WATCH);
+  check("assist: hello do phone liga assist",
+    p.online === true && p.assist === true, JSON.stringify(p));
+  // Fechar o socket do phone derruba online E assist
+  await p2.room.webSocketClose(p2.ws);
+  await tick();
+  p = await presenceFull(env2, WATCH);
+  check("assist: close do phone = online false, assist false",
+    p.online === false && p.assist === false, JSON.stringify(p));
+  // Superseded não sinaliza em nenhum sentido
+  const env3 = makeEnv();
+  const oldPhone = await connect(env3, TOKEN);
+  await hello(oldPhone.room, oldPhone.ws, "phone",
+    { watch_id: WATCH, assist_active: true });
+  const newPhone = await connect(env3, TOKEN);
+  await hello(newPhone.room, newPhone.ws, "phone",
+    { watch_id: WATCH, assist_active: false });
+  await tick();
+  p = await presenceFull(env3, WATCH);
+  check("assist: phone novo (newest wins) define o assist",
+    p.online === true && p.assist === false, JSON.stringify(p));
+  await send(oldPhone.room, oldPhone.ws, { type: "ping", assist_active: true });
+  await tick();
+  p = await presenceFull(env3, WATCH);
+  check("assist: ping do superseded não liga assist",
+    p.assist === false && oldPhone.ws.closed?.[1] === "superseded",
+    JSON.stringify(p));
+  await send(newPhone.room, newPhone.ws, { type: "ping", assist_active: true });
+  await oldPhone.room.webSocketClose(oldPhone.ws);
+  await tick();
+  p = await presenceFull(env3, WATCH);
+  check("assist: close tardio do superseded não derruba assist",
+    p.online === true && p.assist === true, JSON.stringify(p));
+  // Forja externa continua 404 mesmo pedindo assist
+  const forge = await worker.fetch(new Request(
+    "http://relay/internal/presence?device_id=watch:" + WATCH,
+    { method: "POST", headers: { "Content-Type": "application/json",
+        "x-muse-bridge-internal": "presence-write" },
+      body: JSON.stringify({ online: true, assist: false }) }), env3);
+  await tick();
+  p = await presenceFull(env3, WATCH);
+  check("assist: forja externa de presença/assist = 404, intacto",
+    forge.status === 404 && p.assist === true, JSON.stringify(p));
+  // Expiração: registro velho = online false E assist false
+  const watchRoom = env3.rooms.get("watch:" + WATCH);
+  await watchRoom.state.storage.put("presence",
+    { online: true, assist: true, updated_at: Date.now() - 121_000 });
+  p = await presenceFull(env3, WATCH);
+  check("assist: registro expirado = online false, assist false",
+    p.online === false && p.assist === false, JSON.stringify(p));
+  // Registro antigo sem campo assist (Worker anterior): assist false
+  await watchRoom.state.storage.put("presence",
+    { online: true, updated_at: Date.now() });
+  p = await presenceFull(env3, WATCH);
+  check("assist: registro sem campo assist = assist false",
+    p.online === true && p.assist === false, JSON.stringify(p));
+  // Phone sem watch_id não cria presença nem assist
+  const env4 = makeEnv();
+  const anon = await connect(env4, TOKEN);
+  await hello(anon.room, anon.ws, "phone", { assist_active: true });
+  await tick();
+  p = await presenceFull(env4, WATCH);
+  check("assist: phone sem watch_id não sinaliza presença",
+    p.online === false && p.assist === false, JSON.stringify(p));
+}
+
 console.log(`\nRESULTADO: ${failed === 0 ? "PASS" : "FAIL"} (${passed}/${passed + failed} checks)`);
 process.exit(failed === 0 ? 0 : 1);
