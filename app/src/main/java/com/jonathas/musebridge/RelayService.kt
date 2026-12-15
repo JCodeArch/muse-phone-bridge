@@ -895,6 +895,14 @@ class RelayService : Service() {
      *  é a ÚNICA resposta daquele comando. */
     private val assistListener = object : AssistSession.Listener {
         override fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long) {
+            // Sinal sem conteúdo primeiro (ping imediato com
+            // assist_active=true no registro de presença): é ele
+            // que acorda o Muse sem o Jonathas avisar no chat. O
+            // objetivo/id seguem só no assist-start E2E abaixo.
+            // Sem cliente conectado, o próximo hello/ping carrega
+            // o estado. O listener só é chamado depois de `active`
+            // virar true, então o supplier lê o valor novo.
+            relayClient?.signalAssistState()
             acquireScreenWakeLock()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "assist-start")
@@ -907,6 +915,10 @@ class RelayService : Service() {
         }
 
         override fun onSessionEnded(reason: String) {
+            // Mesmo sinal, agora false (`active` já é false quando
+            // o listener é chamado): o registro de presença não
+            // fica dizendo "sessão ativa" até o próximo ping.
+            relayClient?.signalAssistState()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "assist-ended")
                 put("reason", reason)
@@ -1743,7 +1755,10 @@ class RelayService : Service() {
                 }
                 updateConnectionStatus()
             },
-            watchId = WatchId.get(this)
+            watchId = WatchId.get(this),
+            // Só o booleano vai ao Worker (hello/ping); objetivo e
+            // id da sessão ficam no canal E2E. Ver RelayClient.
+            assistActive = { AssistSession.isActive }
         )
         clientRef = client
         relayClient = client
@@ -2272,7 +2287,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 9)
+                put("version", 10)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)

@@ -52,7 +52,18 @@ class RelayClient(
     // ID de monitoramento (não secreto): o Worker usa-o só para a
     // consulta de presença (GET /presence/<watch_id>). O UUID tem
     // só hexadecimais e hífens, então é seguro no JSON sem escape.
-    private val watchId: String = ""
+    private val watchId: String = "",
+    // Sessão de assistência ativa? (2026-12-14) Supplier injetado
+    // pelo RelayService ({ AssistSession.isActive }): este cliente
+    // não conhece a sessão, só carrega o booleano no hello e nos
+    // pings para o Worker gravar no registro de presença — é assim
+    // que o Muse descobre que há uma sessão esperando sem o
+    // Jonathas precisar avisar no chat. Só o booleano sai por aqui:
+    // objetivo e id da sessão continuam só no canal E2E
+    // (assist-start), nunca neste transporte em claro. Lido a cada
+    // hello/ping, então o estado se autocorrige no próximo ciclo
+    // mesmo se um sinal imediato se perder.
+    private val assistActive: () -> Boolean = { false }
 ) {
     private val client = OkHttpClient()
 
@@ -95,6 +106,16 @@ class RelayClient(
     // CAS garante anúncio único mesmo se o Worker repetir o
     // hello-ok num re-hello.
     private val helloOkReceived = AtomicBoolean(false)
+
+    // O hello já entrou na fila do OkHttp? O ping imediato do
+    // sinal de assistência (signalAssistState) só pode sair depois
+    // dele: o socket existe desde connect(), antes do onOpen, e um
+    // ping enfileirado antes do hello chegaria ao Worker sem papel
+    // e fecharia o socket com 1008 "no hello". Escrito na thread
+    // do OkHttp (onOpen), lido de qualquer thread que inicie/encerre
+    // uma sessão: @Volatile.
+    @Volatile
+    private var helloSent = false
 
     // Último frame de entrada (elapsedRealtime, monotônico e
     // imune a troca de relógio de parede/NTP — currentTimeMillis
@@ -170,18 +191,22 @@ class RelayClient(
                 // aqui só pode ser socket morto — declara na hora
                 // em vez de esperar o watchdog. (Antes do P0-2 o
                 // retorno era ignorado em todos os sends.)
-                val helloSent = try {
-                    webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId","watch_id":"$watchId"}""")
+                val helloQueued = try {
+                    webSocket.send("""{"type":"hello","role":"phone","device_id":"$deviceId","watch_id":"$watchId","assist_active":${assistActive()}}""")
                 } catch (_: Exception) {
                     false
                 }
-                if (!helloSent) {
+                if (!helloQueued) {
                     notifyTerminal(
                         "disconnected: falha ao enviar hello ao relay (socket morto)",
                         abortSocket = webSocket
                     )
                     return
                 }
+                // A partir daqui um ping imediato pode sair: ele
+                // entra na fila do OkHttp DEPOIS do hello (FIFO) e
+                // o Worker já terá o papel deste socket.
+                helloSent = true
                 // Sob o stateLock, contra um disconnect() que
                 // chegue no meio da abertura: ou ele marcou
                 // intentionallyClosed antes (e aqui nada é anunciado
@@ -327,7 +352,7 @@ class RelayClient(
         // que ainda chegue algum frame atrasado. Declara já, sem
         // esperar o timeout de silêncio.
         val sent = try {
-            webSocket.send("""{"type":"ping"}""")
+            webSocket.send("""{"type":"ping","assist_active":${assistActive()}}""")
         } catch (_: Exception) {
             false
         }
@@ -387,6 +412,40 @@ class RelayClient(
         synchronized(stateLock) {
             if (intentionallyClosed.get() || terminalNotified.get()) return
             onStatus("connected")
+        }
+    }
+
+    /**
+     * Ping imediato com o estado atual da sessão de assistência
+     * (assist_active lido do supplier na hora da chamada), para o
+     * sinal não esperar o ciclo de 25 s quando uma sessão começa
+     * ou termina. Chamado pelo RelayService a partir do listener
+     * da sessão, que só é notificado DEPOIS de o estado mudar —
+     * o supplier já lê o valor novo.
+     *
+     * Devolve true somente se o ping entrou na fila do OkHttp.
+     * false (sem socket, hello ainda não enfileirado, cliente
+     * fechado/morto, fila cheia) NÃO é erro nem enfileira nada
+     * especial: o próximo hello/ping periódico carrega o estado
+     * (≤25 s, ou na reconexão). Diferente do tick do watchdog, um
+     * false aqui não declara o socket morto — fila cheia durante
+     * uma transferência grande não pode derrubar a conexão por
+     * causa de um sinal; quem declara morte é o watchdog, com
+     * evidência de silêncio. E true também não é "o Worker
+     * gravou": num socket half-open o ping entra na fila e some;
+     * o hello da reconexão (após o watchdog) corrige o registro.
+     *
+     * O pong de resposta é prova de vida como qualquer outro
+     * (onMessage marca lastInboundAtMs antes do parse).
+     */
+    fun signalAssistState(): Boolean {
+        if (intentionallyClosed.get() || terminalNotified.get()) return false
+        if (!helloSent) return false
+        val ws = socket ?: return false
+        return try {
+            ws.send("""{"type":"ping","assist_active":${assistActive()}}""")
+        } catch (_: Exception) {
+            false
         }
     }
 

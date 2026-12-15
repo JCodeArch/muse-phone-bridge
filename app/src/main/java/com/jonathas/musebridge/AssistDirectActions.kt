@@ -50,6 +50,13 @@ import org.json.JSONObject
  *   senhas/biometria fora). IMPLEMENTADO.
  * - Vibrar (alerta tátil): VIBRATE (normal), teto de duração.
  *   IMPLEMENTADO.
+ * - Falar no celular (TTS, 2026-12-14): TextToSpeech do sistema,
+ *   sem permissão. Texto teto de [MAX_SPEAK_CHARS] caracteres,
+ *   pt-BR com fallback declarado, stream de mídia no volume que
+ *   o usuário deixou (nunca força o máximo). Só fala por comando
+ *   dentro da sessão ativa; a fala para e o motor desliga quando
+ *   a sessão encerra por qualquer caminho (listener do
+ *   AssistSession). IMPLEMENTADO (assist_speak/assist_speak_stop).
  * - Modo avião, dados móveis, hotspot, NFC, localização (liga/
  *   desliga): Settings.Global/Secure exige WRITE_SECURE_SETTINGS
  *   (só sistema/assinatura). DESCARTADO — abrir a tela de
@@ -81,7 +88,9 @@ object AssistDirectActions {
         "assist_auto_rotate",
         "assist_dnd",
         "assist_open_settings",
-        "assist_vibrate"
+        "assist_vibrate",
+        "assist_speak",
+        "assist_speak_stop"
     )
 
     fun isDirect(action: String): Boolean = action in ACTIONS
@@ -102,6 +111,8 @@ object AssistDirectActions {
                 "assist_dnd" -> dnd(ctx, params)
                 "assist_open_settings" -> openSettings(ctx, params)
                 "assist_vibrate" -> vibrate(ctx, params)
+                "assist_speak" -> speak(ctx, params)
+                "assist_speak_stop" -> speakStop()
                 else -> AssistBridge.errorResult("unknown_action", action)
             }
         } catch (e: Exception) {
@@ -556,6 +567,454 @@ object AssistDirectActions {
             put("action", "vibrate")
             put("duration_ms", ms)
             put("confirmed", false)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Falar no celular (TTS do sistema).
+    // ------------------------------------------------------------------
+
+    /**
+     * Teto de caracteres por fala. 500 caracteres em pt-BR são
+     * ~30–40 s de fala: frase de orientação cabe com folga, e o
+     * teto limita abuso (fala longa prendendo o aparelho), o
+     * tempo até o PARAR fazer efeito e qualquer vazamento por
+     * voz alta. Texto maior é RECUSADO (text_too_long), nunca
+     * cortado em silêncio — quem chama divide em falas menores.
+     */
+    const val MAX_SPEAK_CHARS = 500
+
+    /** Espera máxima pela inicialização do motor TTS. */
+    private const val TTS_INIT_TIMEOUT_MS = 5_000L
+
+    /** Espera máxima pelo onStart da fala para confirmar que
+     *  começou. Sem onStart nesse prazo, a resposta diz
+     *  confirmed=false (aceita pelo motor, início não provado) —
+     *  nunca espera a fala inteira: bloquear a fila única de
+     *  comandos por ~40 s atrasaria até o assist_end. */
+    private const val TTS_START_TIMEOUT_MS = 2_500L
+
+    /**
+     * Motor TTS preguiçoso: só nasce no primeiro assist_speak da
+     * sessão e é DESLIGADO (shutdown) quando a sessão encerra por
+     * qualquer caminho — PARAR na moldura/notificação/aba Ajuda,
+     * assist_end, expiração, idle, tela apagada, revogação — via
+     * listener do AssistSession (todos os fins passam por
+     * AssistSession.end(), que notifica os listeners). Fora de
+     * sessão não há motor ligado nem fala possível: o comando só
+     * chega aqui depois do AssistSession.validate() no
+     * RelayService, e speak() confere isActive de novo antes de
+     * falar (a inicialização pode demorar e a sessão pode morrer
+     * no meio dela).
+     *
+     * O texto falado NUNCA entra em "state"/"screen" do resultado:
+     * o RelayService grava esse campo no AssistAuditLog. O audit
+     * registra que falou (state=speaking) e quantos caracteres,
+     * não o conteúdo — voz alta já expõe o texto a quem estiver
+     * perto; o log não precisa repetir.
+     */
+    private object Speaker {
+        val lock = Object()
+        var tts: android.speech.tts.TextToSpeech? = null
+        /** NONE | INITIALIZING | READY | FAILED */
+        var initState = "NONE"
+        var languageTag = ""
+        var utteranceSeq = 0L
+        /** utteranceId aguardando onStart ("" = nenhuma). */
+        var pendingUtterance = ""
+        var pendingStarted = false
+        var pendingError = false
+        var listenerRegistered = false
+        /** Sobe a cada shutdown (fim de sessão): uma inicialização
+         *  que começou numa sessão e só termina depois do fim dela
+         *  reconhece a geração velha e desliga o motor em vez de
+         *  deixá-lo ligado fora de sessão. Sem consultar
+         *  AssistSession.isActive sob o Speaker.lock — a ordem de
+         *  locks inversa (validate→end→listener→Speaker.lock)
+         *  travaria os dois lados. */
+        var generation = 0L
+    }
+
+    /** Registra (uma vez) o listener que para a fala e desliga o
+     *  motor no fim da sessão. Chamado só do caminho de fala. */
+    private fun ensureSessionEndListener() {
+        synchronized(Speaker.lock) {
+            if (Speaker.listenerRegistered) return
+            Speaker.listenerRegistered = true
+        }
+        AssistSession.addListener(object : AssistSession.Listener {
+            override fun onSessionStarted(
+                sessionId: String, goal: String, expiresInMs: Long
+            ) { /* nada: motor nasce preguiçoso no 1º speak */ }
+
+            override fun onSessionEnded(reason: String) {
+                shutdownSpeaker()
+            }
+        })
+    }
+
+    /** Para a fala e desliga o motor. Idempotente; chamado do
+     *  listener de fim de sessão (thread de quem encerrou). */
+    private fun shutdownSpeaker() {
+        val engine = synchronized(Speaker.lock) {
+            val e = Speaker.tts
+            Speaker.tts = null
+            Speaker.generation++
+            Speaker.initState = "NONE"
+            Speaker.languageTag = ""
+            Speaker.pendingUtterance = ""
+            Speaker.lock.notifyAll()
+            e
+        }
+        try {
+            engine?.stop()
+            engine?.shutdown()
+        } catch (_: Exception) { /* motor já morto */ }
+    }
+
+    private fun speak(ctx: Context, params: JSONObject): JSONObject {
+        // Texto: obrigatório, sem controles, dentro do teto.
+        // Quebras de linha viram espaço; outros controles somem.
+        val raw = params.optString("text", "")
+        val text = raw.map { c ->
+            when {
+                c == '\n' || c == '\r' || c == '\t' -> ' '
+                c.isISOControl() -> ' '
+                else -> c
+            }
+        }.joinToString("").trim().replace(Regex(" +"), " ")
+        if (text.isEmpty()) {
+            return AssistBridge.errorResult("action_blocked", "empty_text")
+        }
+        if (text.length > MAX_SPEAK_CHARS) {
+            return AssistBridge.errorResult(
+                "action_blocked", "text_too_long:${text.length}>$MAX_SPEAK_CHARS"
+            )
+        }
+        ensureSessionEndListener()
+        val engine = ensureTtsEngine(ctx)
+            ?: return AssistBridge.errorResult("tts_unavailable")
+        // A sessão pode ter encerrado durante a inicialização
+        // (PARAR/expiração): falar agora seria falar fora da
+        // sessão. O listener já desligou o motor nesse caso.
+        if (!AssistSession.isActive) {
+            return AssistBridge.errorResult("session_not_active")
+        }
+        val utteranceId = synchronized(Speaker.lock) {
+            Speaker.utteranceSeq++
+            "muse-speak-${Speaker.utteranceSeq}".also {
+                Speaker.pendingUtterance = it
+                Speaker.pendingStarted = false
+                Speaker.pendingError = false
+            }
+        }
+        // QUEUE_FLUSH: fala nova substitui a atual — sem fila de
+        // falas acumulando atrás do rate limit da sessão.
+        val queued = try {
+            engine.speak(
+                text,
+                android.speech.tts.TextToSpeech.QUEUE_FLUSH,
+                null,
+                utteranceId
+            )
+        } catch (_: Exception) {
+            android.speech.tts.TextToSpeech.ERROR
+        }
+        if (queued != android.speech.tts.TextToSpeech.SUCCESS) {
+            synchronized(Speaker.lock) {
+                if (Speaker.pendingUtterance == utteranceId) {
+                    Speaker.pendingUtterance = ""
+                }
+            }
+            return AssistBridge.errorResult("tts_unavailable", "speak_rejected")
+        }
+        // Confirma o INÍCIO (onStart), não o fim: confirmed=true
+        // significa "começou a falar", declarado no cliente.
+        val started = awaitUtteranceStart(utteranceId)
+        synchronized(Speaker.lock) {
+            if (Speaker.pendingUtterance == utteranceId) {
+                Speaker.pendingUtterance = ""
+            }
+        }
+        if (started == "error") {
+            return AssistBridge.errorResult("tts_unavailable", "utterance_error")
+        }
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val language = synchronized(Speaker.lock) { Speaker.languageTag }
+        return ok {
+            put("action", "speak")
+            put("state", "speaking")
+            put("confirmed", started == "started")
+            put("chars", text.length)
+            // Estimativa grosseira (~15 caracteres/s em pt-BR)
+            // para o Muse saber quanto esperar antes da próxima
+            // fala; não é confirmação de término.
+            put("est_seconds", (text.length + 14) / 15)
+            put("language", language)
+            // Volume de mídia como o usuário deixou: se estiver
+            // em 0, o Muse sabe que provavelmente ninguém ouviu
+            // e avisa no chat em vez de fingir que falou.
+            put("media_volume_percent", if (maxVol > 0) vol * 100 / maxVol else 0)
+            put("media_muted", am.isStreamMute(AudioManager.STREAM_MUSIC))
+        }
+    }
+
+    /** Sinal real para a UI (aba Ajuda): o motor está falando
+     *  agora? Sem motor ou fora de sessão, false. A UI mostra
+     *  "Muse falando" só com este sinal, nunca por estimativa. */
+    fun isSpeakingNow(): Boolean {
+        val engine = synchronized(Speaker.lock) { Speaker.tts } ?: return false
+        return try {
+            engine.isSpeaking
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun speakStop(): JSONObject {
+        val engine = synchronized(Speaker.lock) { Speaker.tts }
+        if (engine == null) {
+            return ok {
+                put("action", "speak_stop")
+                put("state", "idle")
+                put("was_speaking", false)
+                put("confirmed", true)
+            }
+        }
+        val wasSpeaking = try {
+            engine.isSpeaking
+        } catch (_: Exception) {
+            false
+        }
+        try {
+            engine.stop()
+        } catch (_: Exception) { /* motor já morto */ }
+        val stillSpeaking = try {
+            engine.isSpeaking
+        } catch (_: Exception) {
+            false
+        }
+        return ok {
+            put("action", "speak_stop")
+            put("state", if (stillSpeaking) "speaking" else "stopped")
+            put("was_speaking", wasSpeaking)
+            put("confirmed", !stillSpeaking)
+        }
+    }
+
+    /** Motor pronto ou null (indisponível). Cria na thread
+     *  principal (contrato do TextToSpeech) e espera o
+     *  OnInitListener na thread de comandos, como a lanterna
+     *  espera o TorchCallback. Idioma: pt-BR, depois pt, depois
+     *  o padrão do aparelho — o que for aceito vai na resposta;
+     *  nenhum aceito = tts_unavailable honesto. Stream de mídia
+     *  (USAGE_MEDIA): respeita o volume de mídia do usuário,
+     *  nunca força o máximo nem fura o silencioso por conta
+     *  própria além do que o stream de mídia já faz. */
+    private fun ensureTtsEngine(
+        ctx: Context
+    ): android.speech.tts.TextToSpeech? {
+        var generationAtStart = 0L
+        synchronized(Speaker.lock) {
+            if (Speaker.initState == "READY") return Speaker.tts
+            if (Speaker.initState == "FAILED") return null
+            if (Speaker.initState == "INITIALIZING") {
+                // Outro comando já está inicializando: espera.
+                val deadline = System.currentTimeMillis() + TTS_INIT_TIMEOUT_MS
+                while (Speaker.initState == "INITIALIZING") {
+                    val left = deadline - System.currentTimeMillis()
+                    if (left <= 0) return null
+                    try {
+                        Speaker.lock.wait(left)
+                    } catch (_: InterruptedException) {
+                        return null
+                    }
+                }
+                return if (Speaker.initState == "READY") Speaker.tts else null
+            }
+            Speaker.initState = "INITIALIZING"
+            generationAtStart = Speaker.generation
+        }
+        val created = java.util.concurrent.atomic.AtomicReference<
+            android.speech.tts.TextToSpeech?>()
+        Handler(Looper.getMainLooper()).post {
+            try {
+                val engine = android.speech.tts.TextToSpeech(ctx) { status ->
+                    var lateEngine: android.speech.tts.TextToSpeech? = null
+                    synchronized(Speaker.lock) {
+                        if (Speaker.generation != generationAtStart) {
+                            // A sessão acabou durante a
+                            // inicialização (shutdownSpeaker já
+                            // rodou): não deixa motor ligado fora
+                            // de sessão.
+                            lateEngine = created.get()
+                            if (Speaker.initState == "INITIALIZING") {
+                                Speaker.initState = "NONE"
+                            }
+                        } else if (status ==
+                            android.speech.tts.TextToSpeech.SUCCESS
+                        ) {
+                            val e = created.get()
+                            val tag = if (e != null) pickTtsLanguage(e) else null
+                            if (e != null && tag != null) {
+                                Speaker.tts = e
+                                Speaker.languageTag = tag
+                                Speaker.initState = "READY"
+                            } else {
+                                // Sem idioma aceito: desliga o
+                                // motor em vez de deixá-lo ligado
+                                // e inútil até o processo morrer.
+                                Speaker.initState = "FAILED"
+                                lateEngine = e
+                            }
+                        } else {
+                            Speaker.initState = "FAILED"
+                            lateEngine = created.get()
+                        }
+                        Speaker.lock.notifyAll()
+                    }
+                    try {
+                        lateEngine?.shutdown()
+                    } catch (_: Exception) { /* já morto */ }
+                }
+                created.set(engine)
+                engine.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(
+                            android.media.AudioAttributes.CONTENT_TYPE_SPEECH
+                        )
+                        .build()
+                )
+                engine.setOnUtteranceProgressListener(
+                    object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            synchronized(Speaker.lock) {
+                                if (utteranceId == Speaker.pendingUtterance) {
+                                    Speaker.pendingStarted = true
+                                    Speaker.lock.notifyAll()
+                                }
+                            }
+                        }
+
+                        override fun onDone(utteranceId: String?) {
+                            // Não limpa o pending: fala curtíssima
+                            // pode começar e terminar antes de quem
+                            // espera acordar, e apagar aqui faria a
+                            // confirmação de início virar
+                            // confirmed=false à toa. Quem limpa é
+                            // o speak(), depois de ler o resultado.
+                            synchronized(Speaker.lock) {
+                                Speaker.lock.notifyAll()
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            synchronized(Speaker.lock) {
+                                if (utteranceId == Speaker.pendingUtterance) {
+                                    Speaker.pendingError = true
+                                    Speaker.lock.notifyAll()
+                                }
+                            }
+                        }
+
+                        override fun onError(
+                            utteranceId: String?, errorCode: Int
+                        ) {
+                            onError(utteranceId)
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                synchronized(Speaker.lock) {
+                    Speaker.initState = "FAILED"
+                    Speaker.lock.notifyAll()
+                }
+            }
+        }
+        val deadline = System.currentTimeMillis() + TTS_INIT_TIMEOUT_MS
+        synchronized(Speaker.lock) {
+            while (Speaker.initState == "INITIALIZING") {
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) {
+                    // Timeout: marca FAILED para não esperar de
+                    // novo neste comando. Se o OnInit tardio ainda
+                    // chegar na mesma sessão, ele marca READY e o
+                    // próximo speak usa o motor; se a sessão tiver
+                    // acabado, a geração velha faz o callback
+                    // desligar o motor em vez de repovoar.
+                    Speaker.initState = "FAILED"
+                    break
+                }
+                try {
+                    Speaker.lock.wait(left)
+                } catch (_: InterruptedException) {
+                    return null
+                }
+            }
+            return if (Speaker.initState == "READY") Speaker.tts else null
+        }
+    }
+
+    /** pt-BR → pt → padrão do aparelho. Devolve a tag aceita ou
+     *  null se o motor não fala nenhum deles (dados de voz
+     *  ausentes contam como não aceito: LANG_MISSING_DATA). */
+    private fun pickTtsLanguage(
+        engine: android.speech.tts.TextToSpeech
+    ): String? {
+        val candidates = listOf(
+            java.util.Locale("pt", "BR") to "pt-BR",
+            java.util.Locale("pt") to "pt",
+            java.util.Locale.getDefault() to
+                java.util.Locale.getDefault().toLanguageTag()
+        )
+        for ((locale, tag) in candidates) {
+            val result = try {
+                engine.setLanguage(locale)
+            } catch (_: Exception) {
+                android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED
+            }
+            if (result != android.speech.tts.TextToSpeech.LANG_MISSING_DATA &&
+                result != android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                return tag
+            }
+        }
+        return null
+    }
+
+    /** Espera o onStart da utterance: "started", "error" ou
+     *  "timeout" (aceita pelo motor, início não provado). */
+    private fun awaitUtteranceStart(utteranceId: String): String {
+        val deadline = System.currentTimeMillis() + TTS_START_TIMEOUT_MS
+        synchronized(Speaker.lock) {
+            while (true) {
+                if (Speaker.pendingUtterance == utteranceId &&
+                    Speaker.pendingStarted
+                ) {
+                    return "started"
+                }
+                if (Speaker.pendingUtterance == utteranceId &&
+                    Speaker.pendingError
+                ) {
+                    return "error"
+                }
+                // pending limpo sem erro = onDone rapidíssimo ou
+                // shutdown no fim da sessão: se a sessão morreu,
+                // quem chamou já falou o que deu — reporta
+                // timeout (confirmed=false), sem fingir.
+                if (Speaker.pendingUtterance != utteranceId) return "timeout"
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) return "timeout"
+                try {
+                    Speaker.lock.wait(left)
+                } catch (_: InterruptedException) {
+                    return "timeout"
+                }
+            }
         }
     }
 }
