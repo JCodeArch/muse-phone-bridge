@@ -2,6 +2,7 @@ package com.jonathas.musebridge
 
 import android.animation.ObjectAnimator
 import android.content.Context
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -33,10 +34,16 @@ import android.widget.Button
  * segunda camada.
  *
  * 1. Moldura: tela cheia, FLAG_NOT_TOUCHABLE — nunca intercepta
- *    toque do usuário nem do gesto do Muse. Pulso leve de alfa
- *    (animador de propriedade, GPU; sem redesenho por frame) e
- *    cancelada ao esconder; tela apagada encerra a sessão, então
- *    não há animação rodando com a tela desligada.
+ *    toque do usuário nem do gesto do Muse. Efeito de
+ *    fumaça/brilho (pedido do Jonathas, 2026-12-19: "a borda
+ *    roxa que aparece deve ter o efeito de fumaça e ficar
+ *    brilhando"): camadas translúcidas borradas (BlurMaskFilter)
+ *    ao redor de um núcleo roxo sólido, com pulso lento de alfa
+ *    (animador de propriedade, GPU; o desenho é uma vez só, em
+ *    camada de software para o borrão existir, e fica em cache)
+ *    e cancelada ao esconder; tela apagada encerra a sessão,
+ *    então não há animação rodando com a tela desligada. Ao
+ *    finalizar a sessão a moldura some (hide() em todo fim).
  * 2. Pílula PARAR mínima no canto inferior: o requisito de
  *    segurança continua — parar a sessão em UM toque a partir de
  *    qualquer tela, sem abrir shade nem voltar ao app. Ela cobre
@@ -154,8 +161,11 @@ class AssistControlFrame(context: Context, onStop: () -> Unit) {
 
     private fun startPulse() {
         pulse?.cancel()
-        pulse = ObjectAnimator.ofFloat(frameView, View.ALPHA, 0.45f, 1f).apply {
-            duration = 1400
+        // Brilho respirando: alfa sobe e desce devagar, o glow
+        // esfumaçado acende e apaga junto (a view inteira pulsa,
+        // sem redesenho por frame).
+        pulse = ObjectAnimator.ofFloat(frameView, View.ALPHA, 0.55f, 1f).apply {
+            duration = 1800
             repeatCount = ObjectAnimator.INFINITE
             repeatMode = ObjectAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
@@ -163,32 +173,64 @@ class AssistControlFrame(context: Context, onStop: () -> Unit) {
         }
     }
 
-    /** Retângulo arredondado oco nas bordas, roxo do app. Desenha
-     *  uma vez; quem anima é o alfa da view (sem invalidate por
-     *  frame, sem custo de CPU contínuo). */
+    /** Moldura roxa com fumaça/brilho: camadas largas e
+     *  translúcidas borradas (a "fumaça" que vaza para dentro e
+     *  para fora da borda) sob um núcleo sólido fino, que mantém
+     *  a borda legível como indicador de controle. Desenha uma
+     *  vez; quem anima é o alfa da view (sem invalidate por
+     *  frame, sem custo de CPU contínuo). Camada de software é
+     *  requisito do BlurMaskFilter; o bitmap fica em cache. */
     private class FrameView(context: Context) : View(context) {
-        private val strokePx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, 6f, context.resources.displayMetrics
+        private fun dp(value: Float): Float = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, value,
+            context.resources.displayMetrics
         )
-        private val insetPx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, 3f, context.resources.displayMetrics
+
+        /** Centro do núcleo a 10 dp da borda: a fumaça mais larga
+         *  (30 dp) desvanece até a borda da tela sem corte duro. */
+        private val centerInsetPx = dp(10f)
+        private val radiusPx = dp(28f)
+
+        /** (largura dp, alfa, borrão dp, cor) da camada mais
+         *  externa/esfumaçada até o núcleo sólido. */
+        private val layers = listOf(
+            Layer(30f, 26, 18f, "#9575CD"),
+            Layer(20f, 44, 12f, "#7E57C2"),
+            Layer(12f, 80, 7f, "#7E57C2"),
+            Layer(5f, 255, 0f, "#7E57C2")
+        ).map { layer ->
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = dp(layer.widthDp)
+                color = Color.parseColor(layer.colorHex)
+                alpha = layer.alpha
+                if (layer.blurDp > 0f) {
+                    maskFilter = BlurMaskFilter(
+                        dp(layer.blurDp), BlurMaskFilter.Blur.NORMAL
+                    )
+                }
+            }
+        }
+
+        private data class Layer(
+            val widthDp: Float,
+            val alpha: Int,
+            val blurDp: Float,
+            val colorHex: String
         )
-        private val radiusPx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, 24f, context.resources.displayMetrics
-        )
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = strokePx
-            color = Color.parseColor("#7E57C2")
+
+        init {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
         }
 
         override fun onDraw(canvas: Canvas) {
             val rect = RectF(
-                insetPx + strokePx / 2, insetPx + strokePx / 2,
-                width - insetPx - strokePx / 2,
-                height - insetPx - strokePx / 2
+                centerInsetPx, centerInsetPx,
+                width - centerInsetPx, height - centerInsetPx
             )
-            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+            for (paint in layers) {
+                canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+            }
         }
     }
 }

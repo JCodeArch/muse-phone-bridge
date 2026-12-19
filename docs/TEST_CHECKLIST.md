@@ -628,3 +628,26 @@ aparelho:
       atuando/falando/encerrada) batem com a realidade; objetivo
       em destaque; contagem e barra; Parar sempre visível;
       fonte grande não esconde o Parar; moldura+pílula iguais. — ⏳
+
+## 16. Caixa do objetivo, microfone-ícone e moldura com fumaça (2026-12-19)
+
+> Pedidos do Jonathas após o teste real da #233 (sessão só pelo
+> app com objetivo ditado provada em 2026-12-19).
+
+- [ ] **Caixa limpa e desabilitada:** escrever/ditar objetivo →
+      Iniciar: caixa limpa na hora, visível mas desabilitada
+      (dica "Muse trabalhando…"), microfone desabilitado,
+      teclado fecha; objetivo em execução no cartão OBJETIVO.
+      Tentar tocar/digitar na caixa durante: nada acontece. — ⏳
+- [ ] **Fim limpa para novo pedido:** PARAR (e, em outro teste,
+      expiração/idle) → moldura some, caixa limpa e habilitada,
+      microfone habilitado, dá para declarar outro objetivo.
+      Rotacionar durante e depois: estado se mantém. — ⏳
+- [ ] **Microfone só ícone:** botão sem texto "Falar", ícone
+      centrado, alvo fácil de tocar; ouvindo vira ícone de
+      parar vermelho pulsante; leitor de tela anuncia "Ditar o
+      objetivo por voz" / "Ouvindo. Toque para parar de ditar". — ⏳
+- [ ] **Moldura com fumaça/brilho:** borda roxa esfumaçada
+      brilhando/pulsando devagar ao redor da tela, sem cobrir
+      conteúdo nem bloquear toques; pílula PARAR visível e
+      tocável; flash em ação direta; some ao finalizar. — ⏳

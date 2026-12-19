@@ -904,20 +904,26 @@
                     <!-- Ditado do objetivo (2026-12-14): microfone so
                          com toque explicito aqui, antes da sessao.
                          O texto reconhecido cai no campo editavel e
-                         a sessao so comeca no toque em "Iniciar". -->
+                         a sessao so comeca no toque em "Iniciar".
+                         So icone (pedido de 2026-12-19), alvo de
+                         toque 56x52dp, nome acessivel por extenso;
+                         durante a sessao fica desabilitado. -->
                     <Button
                         android:id="@+id/assistMicButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        android:layout_width="56dp"
+                        android:layout_height="52dp"
                         android:layout_marginStart="8dp"
                         android:contentDescription="Ditar o objetivo por voz"
                         android:drawableStart="@drawable/ic_mic"
-                        android:drawablePadding="6dp"
+                        android:drawablePadding="0dp"
                         android:drawableTint="#FFFFFF"
-                        android:minHeight="48dp"
-                        android:text="Falar"
+                        android:gravity="center"
+                        android:minWidth="56dp"
+                        android:minHeight="52dp"
+                        android:paddingStart="0dp"
+                        android:paddingEnd="0dp"
+                        android:text=""
                         android:textColor="#FFFFFF"
-                        android:textSize="14sp"
                         app:backgroundTint="#7E57C2" />
                 </LinearLayout>
 

@@ -64,7 +64,7 @@ class MainActivity : AppCompatActivity() {
         // Nada de escuta contínua nem microfone esquecido ligado.
         if (dictationListening) {
             cancelDictation(
-                "Parei de ouvir (tempo esgotado). Toque em Falar " +
+                "Parei de ouvir (tempo esgotado). Toque no microfone " +
                     "para tentar de novo ou digite o objetivo."
             )
         }
@@ -301,6 +301,9 @@ class MainActivity : AppCompatActivity() {
     // e o Muse, falando ou no chat.
     private var assistWasRunning = false
     private var assistJustEnded = false
+    /** Checagem única do espelho de sessão obsoleto (processo
+     *  morto no meio da sessão) para limpar a caixa restaurada. */
+    private var goalInputStaleChecked = false
     private var assistMascotAnimator: android.animation.ObjectAnimator? = null
     private var micPulseAnimator: android.animation.ObjectAnimator? = null
 
@@ -377,6 +380,7 @@ class MainActivity : AppCompatActivity() {
 
         // Transicao rodando -> encerrada observada nesta tela:
         // pilula "encerrada" e destaque no cartao da ultima sessao.
+        val wasRunning = assistWasRunning
         if (assistWasRunning && !sessionRunning) {
             assistJustEnded = true
             val card = findViewById<android.view.View>(
@@ -479,18 +483,62 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Antes da sessao: objetivo editavel + ditado + fluxo.
-        // Durante: objetivo em destaque, contagem e PARAR.
+        // Durante: objetivo em destaque, contagem e PARAR — e a
+        // caixa de pedido continua VISIVEL, limpa e desabilitada
+        // (pedido de 2026-12-19: "enquanto o Muse tiver
+        // trabalhando, eles tem que ficar desabilitado"). Ao
+        // finalizar, a caixa segue limpa e reabilita para um novo
+        // pedido. Tabela-verdade em AssistGoalInputPolicy.
         findViewById<android.view.View>(R.id.assistFlowText).visibility =
             if (sessionRunning) android.view.View.GONE else android.view.View.VISIBLE
         findViewById<android.view.View>(R.id.assistGoalInputRow).visibility =
-            if (sessionRunning) android.view.View.GONE else android.view.View.VISIBLE
-        findViewById<android.widget.EditText>(R.id.assistGoalInput).isEnabled =
-            !sessionRunning
+            android.view.View.VISIBLE
         // Ditado so antes da sessao: qualquer escuta em andamento e
         // cancelada quando a sessao comeca — o microfone nunca
-        // fica aberto com a sessao rodando.
+        // fica aberto com a sessao rodando. Antes de aplicar o
+        // estado desabilitado, porque cancelar devolve alfa 1 ao
+        // botao e o estado abaixo e quem manda no visual final.
         if (sessionRunning && dictationListening) {
             cancelDictation(null)
+        }
+        val goalInputState =
+            AssistGoalInputPolicy.resolve(sessionRunning, wasRunning)
+        val goalInput = findViewById<android.widget.EditText>(
+            R.id.assistGoalInput
+        )
+        // Processo morto no meio da sessao: o espelho em prefs diz
+        // "ativa", mas a sessao em memoria nao existe mais e o
+        // texto restaurado da caixa e o objetivo ja consumido —
+        // limpa uma vez para nao ressuscitar pedido antigo.
+        if (!goalInputStaleChecked) {
+            goalInputStaleChecked = true
+            val mirrorActive = getSharedPreferences(
+                "assist_state", MODE_PRIVATE
+            ).getBoolean("active", false)
+            if (mirrorActive && !AssistSession.isActive &&
+                goalInput.text.isNotEmpty()
+            ) {
+                goalInput.setText("")
+            }
+        }
+        if (goalInputState.clearText && goalInput.text.isNotEmpty()) {
+            goalInput.setText("")
+        }
+        goalInput.isEnabled = goalInputState.inputEnabled
+        goalInput.alpha = if (goalInputState.inputEnabled) 1f else 0.55f
+        val goalHint = if (goalInputState.inputEnabled) {
+            "O que o Muse vai fazer? Ex.: configurar o Wi-Fi do emulador"
+        } else {
+            "Muse trabalhando… aguarde o fim da sessão"
+        }
+        // Refresh roda a cada 500 ms: so troca o hint na transicao.
+        if (goalInput.hint?.toString() != goalHint) {
+            goalInput.hint = goalHint
+        }
+        val micButton = findViewById<Button>(R.id.assistMicButton)
+        micButton.isEnabled = goalInputState.micEnabled
+        if (!dictationListening) {
+            micButton.alpha = if (goalInputState.micEnabled) 1f else 0.45f
         }
         findViewById<Button>(R.id.assistStartButton).visibility =
             if (sessionRunning) android.view.View.GONE else android.view.View.VISIBLE
@@ -557,10 +605,11 @@ class MainActivity : AppCompatActivity() {
     // uma preferência, não uma garantia. Sem rede e sem modelo
     // offline, o erro aparece na tela (nada de fingir que ouviu).
     //
-    // Privacidade: microfone só com toque explícito no botão
-    // Falar, só antes da sessão (durante a sessão o botão some —
-    // ditar no meio da sessão exigiria indicador na moldura e não
-    // é necessário: o objetivo já foi declarado). O texto
+    // Privacidade: microfone só com toque explícito no botão de
+    // microfone, só antes da sessão (durante a sessão o botão
+    // fica desabilitado — ditar no meio da sessão exigiria
+    // indicador na moldura e não é necessário: o objetivo já foi
+    // declarado). O texto
     // reconhecido cai no campo editável e a sessão NUNCA começa
     // sozinha com ele: ele confere/edita e toca em Iniciar.
     // ------------------------------------------------------------------
@@ -575,13 +624,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Botão de microfone em estado de gravação ou normal. O
-     *  indicador é o próprio botão (texto + cor), visível o tempo
-     *  todo em que o microfone está aberto. */
+    /** Botão de microfone em estado de gravação ou normal. Só
+     *  ícone (pedido de 2026-12-19: "o botão falar deve ser um
+     *  ícone de microfone") — ouvindo, o ícone vira parar, o
+     *  fundo fica vermelho e pulsa: o indicador de gravação é o
+     *  próprio botão, visível o tempo todo em que o microfone
+     *  está aberto. O nome acessível continua dito por extenso. */
     private fun setMicButtonListening(listening: Boolean) {
         dictationListening = listening
         val button = findViewById<Button>(R.id.assistMicButton)
-        button.text = if (listening) "Ouvindo... parar" else "Falar"
+        button.text = ""
+        button.setCompoundDrawablesWithIntrinsicBounds(
+            if (listening) R.drawable.ic_stop else R.drawable.ic_mic,
+            0, 0, 0
+        )
+        button.compoundDrawableTintList =
+            android.content.res.ColorStateList.valueOf(
+                android.graphics.Color.WHITE
+            )
         button.backgroundTintList = android.content.res.ColorStateList.valueOf(
             android.graphics.Color.parseColor(
                 if (listening) "#B3261E" else "#7E57C2"
@@ -612,7 +672,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Toque no botão Falar: se já está ouvindo, para (e o serviço
+    /** Toque no botão de microfone: se já está ouvindo, para (e o serviço
      *  tenta fechar com o que ouviu); senão pede a permissão se
      *  faltar — é o ÚNICO lugar do app que pede RECORD_AUDIO — ou
      *  começa a ouvir. */
@@ -769,7 +829,7 @@ class MainActivity : AppCompatActivity() {
                         android.speech.SpeechRecognizer.ERROR_NO_MATCH,
                         android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
                             "Não ouvi nada (silêncio ou fala não " +
-                                "entendida). Toque em Falar para " +
+                                "entendida). Toque no microfone para " +
                                 "tentar de novo ou digite o objetivo."
                         android.speech.SpeechRecognizer.ERROR_NETWORK,
                         android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
@@ -803,7 +863,7 @@ class MainActivity : AppCompatActivity() {
                     .orEmpty()
                 if (spoken.isBlank()) {
                     finishDictation(
-                        "Não entendi o que foi dito. Toque em Falar " +
+                        "Não entendi o que foi dito. Toque no microfone " +
                             "para tentar de novo ou digite o objetivo."
                     )
                 } else {
@@ -1217,8 +1277,8 @@ class MainActivity : AppCompatActivity() {
                 "volume, brilho etc.) ele pode ajustar por comando direto, " +
                 "sem abrir menus. " +
                 "Áudio: antes da sessão, você pode ditar o objetivo " +
-                "tocando em \"Falar\" na aba Ajuda — o microfone só abre " +
-                "nesse toque, com o botão vermelho \"Ouvindo... parar\" " +
+                "tocando no microfone na aba Ajuda — o microfone só abre " +
+                "nesse toque, com o botão vermelho pulsando " +
                 "visível, e fecha sozinho em silêncio, erro ou ao sair " +
                 "da aba. Quem transforma a fala em texto é o serviço de " +
                 "voz do sistema (normalmente o do Google, que pode usar " +
@@ -1683,11 +1743,27 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             when (val result = AssistSession.start(this, goal)) {
-                is AssistSession.StartResult.Started ->
+                is AssistSession.StartResult.Started -> {
+                    // Objetivo consumido: a caixa limpa na hora e o
+                    // refresh a mantem desabilitada ate o fim da
+                    // sessao (AssistGoalInputPolicy).
+                    val startedInput = findViewById<android.widget.EditText>(
+                        R.id.assistGoalInput
+                    )
+                    startedInput.setText("")
+                    // Caixa desabilitada nao segura foco/teclado.
+                    startedInput.clearFocus()
+                    (getSystemService(INPUT_METHOD_SERVICE)
+                        as android.view.inputmethod.InputMethodManager)
+                        .hideSoftInputFromWindow(
+                            startedInput.windowToken, 0
+                        )
+                    setMicStatus(null)
                     android.widget.Toast.makeText(
                         this, "Ajuda do Muse iniciada. Você pode parar a qualquer momento.",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
+                }
                 is AssistSession.StartResult.Failed ->
                     android.widget.Toast.makeText(
                         this, when (result.reason) {

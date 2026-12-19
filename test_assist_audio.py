@@ -98,8 +98,9 @@ check("reconhecimento NUNCA inicia sessao sozinho",
       "AssistSession.start" not in listener
       and MAIN.count("AssistSession.start") == 1
       and "Confira, edite se precisar" in MAIN)
-check("indicador de gravacao: botao vermelho Ouvindo + pulso",
-      "Ouvindo... parar" in MAIN
+check("indicador de gravacao: icone parar vermelho + pulso (2026-12-19)",
+      "R.drawable.ic_stop" in MAIN
+      and "Ouvindo. Toque para parar de ditar" in MAIN
       and "#B3261E" in MAIN
       and "micPulseAnimator" in MAIN)
 check("para sozinho em erro/silencio/timeout (watchdog 30 s)",
