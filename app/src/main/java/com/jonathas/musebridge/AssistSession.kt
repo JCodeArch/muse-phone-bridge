@@ -177,6 +177,15 @@ object AssistSession {
         lastActionExecutedAtMs = 0L
         active = true
         appContext = appCtx
+        // Devolutiva é da sessão: a anterior não pode aparecer
+        // como se fosse desta (aba Ajuda lê o espelho).
+        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("last_feedback_status")
+            .remove("last_feedback_message")
+            .remove("last_feedback_at")
+            .remove("last_feedback_session")
+            .remove("goal_box_clear_pending")
+            .apply()
         registerScreenOffReceiver(appCtx)
         mainHandler.postDelayed(expiryRunnable, AssistPolicy.SESSION_MAX_MS)
         mainHandler.postDelayed(idleRunnable, AssistPolicy.IDLE_TIMEOUT_MS)
@@ -250,6 +259,25 @@ object AssistSession {
         return Validation.Ok
     }
 
+    /**
+     * Registra a devolutiva do Muse (assist_feedback já validado
+     * pela sessão e pela AssistFeedbackPolicy) no espelho que a
+     * aba Ajuda lê. Não encerra nada aqui: quem decide o fim é o
+     * RelayService, que notifica e, se terminal, chama end() —
+     * o resumo do endLocked inclui esta devolutiva.
+     */
+    @Synchronized
+    fun recordFeedback(status: String, message: String) {
+        if (!active) return
+        appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString("last_feedback_status", status)
+            ?.putString("last_feedback_message", message)
+            ?.putLong("last_feedback_at", System.currentTimeMillis())
+            ?.putString("last_feedback_session", sessionIdHex)
+            ?.apply()
+    }
+
     /** Encerra a sessão (idempotente): limpa o estado, zera a chave,
      *  cancela os timers, remove o receiver de tela apagada, limpa o
      *  espelho e avisa os listeners (que removem a moldura e restauram
@@ -285,12 +313,30 @@ object AssistSession {
                 "HH:mm", java.util.Locale("pt", "BR")
             ).format(java.util.Date(finishedAt))
             val noun = if (finishedActions == 1) "ação" else "ações"
-            val summary = "Última sessão: $finishedGoal — $finishedActions $noun" +
+            var summary = "Última sessão: $finishedGoal — $finishedActions $noun" +
                 " — encerrada (${reasonLabel(reason)}) às $time."
-            it.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            // Devolutiva do Muse entra no resumo: o cartão da
+            // última sessão mostra o resultado nas palavras dele,
+            // não só o motivo mecânico do fim (regra 2026-12-20).
+            val prefs = it.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val feedback = prefs.getString("last_feedback_message", null)
+            if (!feedback.isNullOrBlank()) {
+                val title = AssistFeedbackPolicy.titleFor(
+                    prefs.getString("last_feedback_status", "") ?: ""
+                )
+                summary += "\n$title: $feedback"
+            }
+            prefs.edit()
                 .putBoolean("active", false)
                 .putLong("last_end_at", lastEndAtMs)
                 .putString("last_summary", summary)
+                // "O app tem que receber uma notificação e limpar
+                // o caixa de pedido" (2026-12-20): a limpeza não
+                // pode depender de a aba Ajuda ter OBSERVADO a
+                // transição rodando->encerrada (app em segundo
+                // plano/recriado ressuscitava o texto restaurado).
+                // O flag persiste até a UI limpar uma vez.
+                .putBoolean("goal_box_clear_pending", true)
                 .apply()
         }
     }
@@ -304,6 +350,9 @@ object AssistSession {
         "pairing_revoked" -> "pareamento revogado"
         "key_expired" -> "chave expirada"
         "assist_service_disabled" -> "serviço de acessibilidade desligado"
+        "muse_done" -> "concluída pelo Muse"
+        "muse_failed" -> "o Muse não conseguiu concluir"
+        "muse_end", "muse-ended" -> "encerrada pelo Muse"
         else -> reason
     }
 

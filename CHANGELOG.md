@@ -2,6 +2,28 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Devolutiva da sessão + watch_id estável (2026-12-20)
+
+> Regras do Jonathas após pedir "desligar meus dados móveis" e
+> ficar esperando: (1) devolutiva informando, nunca deixar o
+> usuário esperando sem fazer nada; (2) comando impossível =
+> mensagem amigável; (3) o app recebe notificação e limpa a
+> caixa de pedido. Novo comando `assist_feedback`
+> (info/needs_tap/done/failed + mensagem curta sanitizada,
+> ≤280 caracteres) no envelope assinado da sessão: notificação
+> (canal bridge_alerts, toque abre a aba Ajuda), devolutiva no
+> detalhe/cartão da última sessão; done/failed encerram
+> (moldura some, caixa limpa/reabilitada, flag persistente
+> goal_box_clear_pending cobre app em segundo plano);
+> needs_tap mantém a sessão aguardando o toque com a
+> explicação visível. Cliente: `feedback <status> <mensagem>`.
+> Instruções v11 com as três regras. watch_id: causa da troca
+> a cada instalação era dados apagados (desinstalar/limpar —
+> a chave de pareamento também era nova); ID agora derivado do
+> ANDROID_ID + época de rotação, estável em instalação limpa
+> (limite declarado: rotacionar e depois instalar limpo volta
+> à época 0). Regressão: `test_assist_feedback.py` (52).
+
 ## [Unreleased] — Sessão sem repetir no chat + áudio + aba Ajuda redesenhada (2026-12-14)
 
 > Pedidos do Jonathas após o teste real da #225 (lanterna direta

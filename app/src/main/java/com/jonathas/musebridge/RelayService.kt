@@ -68,7 +68,7 @@ class RelayService : Service() {
             "assist_type", "assist_scroll", "assist_back",
             "assist_home", "assist_recents", "assist_notifications",
             "assist_quick_settings", "assist_lock", "assist_open",
-            "assist_end"
+            "assist_feedback", "assist_end"
         )
         /** Verificação de expiração da chave: de quanto em quanto
          *  tempo o expiryChecker confere a validade. Um minuto é o
@@ -2094,6 +2094,43 @@ class RelayService : Service() {
         )
     }
 
+    /** Devolutiva da sessão (assist_feedback, regra de
+     *  2026-12-20): "O app tem que receber uma notificação e
+     *  limpar o caixa de pedido". Canal bridge_alerts (importância
+     *  alta, como conexão/upload), ID 7 próprio para não
+     *  substituir a persistente (2) nem os avisos (1/3), texto
+     *  completo em BigText (a mensagem é curta, mas a linha
+     *  única cortaria o fim), autoCancel e toque abre o app já
+     *  na aba Ajuda (extra open_tab; MainActivity trata em
+     *  onCreate/onNewIntent). O conteúdo é só a mensagem que o
+     *  próprio Muse escreveu para o Jonathas — nada de objetivo,
+     *  session_id ou dado da tela. POST_NOTIFICATIONS negada: o
+     *  sistema descarta em silêncio e a devolutiva continua na
+     *  aba Ajuda (cartão/detalhe), como nos demais avisos. */
+    private fun notifyFeedback(title: String, message: String) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("open_tab", "ajuda")
+        }
+        val pending = PendingIntent.getActivity(
+            this, 11, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.notify(
+            7,
+            museNotification("bridge_alerts")
+                .setContentTitle(title)
+                .setContentText(message)
+                .setStyle(Notification.BigTextStyle().bigText(message))
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build()
+        )
+    }
+
     private fun onRelayBlob(base64Data: String) {
         // Limite de blob: 1 MB decodificado (V-J). O base64 tem ~4/3
         // do tamanho decodificado; 1.400.000 caracteres cobrem 1 MB.
@@ -2287,7 +2324,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 10)
+                put("version", 11)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -3517,6 +3554,7 @@ class RelayService : Service() {
         "assist_swipe" -> "arrastar na tela (assistência)"
         "assist_type" -> "digitar na tela (assistência)"
         "assist_open" -> "abrir app/tela (assistência)"
+        "assist_feedback" -> "devolutiva da sessão (assistência)"
         "assist_back", "assist_home", "assist_recents",
         "assist_notifications", "assist_quick_settings",
         "assist_lock", "assist_end" -> "ação de assistência"
@@ -3910,6 +3948,55 @@ class RelayService : Service() {
                 return
             }
             is AssistSession.Validation.Ok -> { /* segue */ }
+        }
+        // 1b. Devolutiva (assist_feedback, regras de 2026-12-20):
+        // só exibição/notificação, nenhuma ação na tela — por
+        // isso vem ANTES da checagem de tela desbloqueada: se a
+        // tela travou no meio, a devolutiva ("não consegui,
+        // tela bloqueada") ainda precisa chegar e notificar.
+        // Envelope já validado acima (sessão ativa + HMAC + seq
+        // + rate limit); status/mensagem passam pela política
+        // pura (sanitiza, limita, decide terminal). done/failed
+        // encerram a sessão DEPOIS da resposta: o listener tira
+        // a moldura, restaura a notificação persistente, avisa
+        // assist-ended e o fim grava goal_box_clear_pending —
+        // caixa limpa e reabilitada para novo pedido.
+        // info/needs_tap mantêm a sessão aberta (needs_tap
+        // aguarda o toque dele numa tela do sistema), com a
+        // explicação visível na notificação e na aba Ajuda.
+        if (action == "assist_feedback") {
+            val decision = AssistFeedbackPolicy.resolve(
+                cmd.optString("status", ""),
+                cmd.optString("message", "")
+            )
+            if (decision == null) {
+                refuse("action_blocked", "invalid_feedback")
+                return
+            }
+            AssistSession.recordFeedback(decision.status, decision.message)
+            AssistAuditLog.log(
+                this, sessionId, action, fgPackage,
+                decision.status, "ok"
+            )
+            ActivityLog.log(
+                this, "${decision.title}: ${decision.message}"
+            )
+            notifyFeedback(decision.title, decision.message)
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", action)
+                put("session_id", sessionId)
+                put("ok", true)
+                put("status", decision.status)
+                put("terminal", decision.terminal)
+                put("next_seq", AssistSession.nextSeq())
+            })
+            if (decision.terminal) {
+                AssistSession.end(
+                    if (decision.status == "done") "muse_done"
+                    else "muse_failed"
+                )
+            }
+            return
         }
         // 2. Tela desbloqueada e acesa. Se travou/apagou, a sessão
         // morre aqui mesmo (o receiver de ACTION_SCREEN_OFF já

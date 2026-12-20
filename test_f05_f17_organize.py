@@ -277,16 +277,21 @@ def test_f15_watch():
           "setWatchIdVisible(false)" in main
           and "(oculto)" in main
           and "watchIdText).text = WatchId.get(this)" not in main)
-    check("F-15 prefs criptografadas com migração sem trocar o ID",
+    # 2026-12-20: ID derivado do ANDROID_ID (estavel em instalacao
+    # limpa); prefs criptografadas guardam a epoca de rotacao e o
+    # fallback aleatorio com migracao do legado.
+    check("F-15 ID derivado + época/fallback em prefs criptografadas",
           "EncryptedSharedPreferences" in watch
           and "muse_bridge_watch" in watch
-          and "legacy.edit().remove(KEY)" in watch
-          and "Migração sem trocar o ID" in watch)
+          and "Settings.Secure.ANDROID_ID" in watch
+          and "EPOCH_KEY" in watch
+          and "storedRandomId" in watch)
     check("F-15 rotação manual existe e avisa do monitoramento",
           "fun rotate" in watch and "WatchId.rotate(this@MainActivity)" in main
           and "atualizar o \" +" in main or "monitoramento" in main)
     check("F-15 contrato do watcher intacto (mesmo UUID no hello)",
-          "GET /presence/<watch_id>" in watch)
+          "GET /presence/<id>" in watch
+          and "watch_id" in watch)
 
 
 def test_f17_dead_code():

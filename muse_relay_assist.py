@@ -78,6 +78,17 @@ Comandos:
         ativa; a fala para sozinha quando a sessao encerra.
     speak-stop
         Para a fala atual na hora.
+    feedback <info|needs_tap|done|failed> <mensagem...>
+        Devolutiva da sessao (regras do Jonathas, 2026-12-20):
+        o app mostra NOTIFICACAO com a mensagem, exibe na aba
+        Ajuda e, em done/failed, encerra a sessao (moldura some,
+        caixa de pedido limpa e reabilitada). info = progresso,
+        sessao continua. needs_tap = acao so do sistema (dados
+        moveis, Wi-Fi...), sessao continua aguardando o toque
+        dele com a explicacao visivel. Mensagem curta e amigavel
+        em pt-BR, maximo 280 caracteres. Nunca deixe o usuario
+        esperando em silencio: fale (speak) E devolva (feedback);
+        comando impossivel = mensagem amigavel, nunca erro cru.
     notifications | quicksettings | lock
         Acoes globais do Android (shade, painel rapido, bloquear).
     end
@@ -182,6 +193,10 @@ ERROR_EXPLANATIONS = {
 # ~30-40 s de fala em pt-BR. Acima disso, divida em frases menores.
 MAX_SPEAK_CHARS = 500
 
+# Teto da devolutiva (espelho de MAX_MESSAGE_CHARS no app).
+MAX_FEEDBACK_CHARS = 280
+FEEDBACK_STATUSES = ("info", "needs_tap", "done", "failed")
+
 USAGE = """Comandos de assistencia (um por linha no modo interativo):
   screen                                   pede o dump da tela
   tap <node_id> | tap <x> <y>              toca num elemento ou coordenada
@@ -200,6 +215,7 @@ USAGE = """Comandos de assistencia (um por linha no modo interativo):
   vibrate [ms]                             vibra (alerta tatil)
   speak <texto...>                         fala no celular (max. 500 caracteres)
   speak-stop                               para a fala atual
+  feedback <status> <mensagem...>          devolutiva (info|needs_tap|done|failed)
   notifications | quicksettings | lock     acoes globais do Android
   end                                      encerra a sessao
   help                                     mostra esta lista
@@ -409,14 +425,28 @@ def parse_command(args):
         if len(args) != 1:
             raise ValueError("uso: speak-stop")
         return {"cmd": "assist_speak_stop"}
+    if name == "feedback":
+        status = args[1].lower() if len(args) > 1 else ""
+        message = " ".join(args[2:]).strip()
+        if status not in FEEDBACK_STATUSES or not message:
+            raise ValueError(
+                "uso: feedback <info|needs_tap|done|failed> "
+                "<mensagem amigavel curta>")
+        if len(message) > MAX_FEEDBACK_CHARS:
+            raise ValueError(
+                "devolutiva longa demais (%d caracteres, maximo %d): "
+                "frase curta; o resumo longo vai para o chat"
+                % (len(message), MAX_FEEDBACK_CHARS))
+        return {"cmd": "assist_feedback", "status": status,
+                "message": message}
     if name == "end":
         return {"cmd": "assist_end", "reason": "muse-ended"}
     raise ValueError(
         "comando desconhecido: %s "
         "(use: screen, tap, swipe, type, back, home, recents, open, "
         "flashlight, volume, ringer, media, brightness, rotate, dnd, "
-        "settings, vibrate, speak, speak-stop, notifications, "
-        "quicksettings, lock, end)"
+        "settings, vibrate, speak, speak-stop, feedback, "
+        "notifications, quicksettings, lock, end)"
         % name)
 
 
@@ -522,6 +552,17 @@ def handle_response(resp):
             print("Fala parada (estava falando: %s)."
                   % ("sim" if resp.get("was_speaking") else "nao"))
             return True
+        if resp.get("cmd") == "assist_feedback":
+            if resp.get("terminal"):
+                print("Devolutiva entregue (%s): o app notificou o "
+                      "Jonathas, encerrou a sessao, a moldura some e "
+                      "a caixa de pedido fica limpa para um novo "
+                      "pedido." % resp.get("status"))
+            else:
+                print("Devolutiva entregue (%s): o app notificou o "
+                      "Jonathas e a sessao continua aberta."
+                      % resp.get("status"))
+            return True
         if str(resp.get("cmd", "")).startswith("assist_") and \
                 resp.get("action"):
             partes = [str(resp["action"])]
@@ -611,7 +652,10 @@ def run_single(session, argv):
         print(USAGE, file=sys.stderr)
         return 2
     rc = _run_one(session, cmd)
-    if cmd["cmd"] != "assist_end" and rc == 0:
+    terminal_feedback = (
+        cmd["cmd"] == "assist_feedback"
+        and cmd.get("status") in ("done", "failed"))
+    if cmd["cmd"] != "assist_end" and not terminal_feedback and rc == 0:
         print("Sessao continua ativa no celular (expira sozinha apos "
               "%s s sem comando, ou com PARAR no app)." % session.expires_in_s)
     return rc
@@ -643,6 +687,10 @@ def run_interactive(session):
             continue
         rc = _run_one(session, cmd)
         if cmd["cmd"] == "assist_end":
+            return 0
+        if cmd["cmd"] == "assist_feedback" and \
+                cmd.get("status") in ("done", "failed"):
+            # Devolutiva terminal encerrou a sessao no celular.
             return 0
         if rc == 1:
             return 1

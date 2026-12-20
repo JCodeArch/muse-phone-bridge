@@ -644,9 +644,12 @@ def cenario_fontes():
           undelivered == 6, "%d pontos" % undelivered)
     # Revisão adversarial 2026-12-13 (frente serviço/notificações).
     watch = read_kt("WatchId.kt")
-    check("fonte: WatchId cai para prefs comuns se a leitura cifrada "
+    # 2026-12-20: ID derivado do ANDROID_ID; leitura cifrada que
+    # falha cai para epoca 0 / fallback aleatorio, nunca quebra.
+    check("fonte: WatchId derivado com fallback se leitura cifrada "
           "falhar (não só a abertura)",
-          "legacyId" in watch and watch.count("catch (_: Exception)") >= 2)
+          "storedRandomId" in watch
+          and watch.count("catch (_: Exception)") >= 2)
     pairing = read_kt("PairingStore.kt")
     check("fonte: PairingStore serializa token/expiração entre "
           "instâncias (lock estático)",

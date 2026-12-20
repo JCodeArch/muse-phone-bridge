@@ -293,12 +293,9 @@ class MainActivity : AppCompatActivity() {
     // connecting/disconnected), Muse executando comando agora
     // (relay_state "working", marcado pelo RelayService em volta
     // de cada comando), Muse falando (motor TTS isSpeaking) e a
-    // sessao em si (AssistSession). Um estado de espera pelo
-    // toque do Jonathas NAO e
-    // mostrado: a UI nao tem sinal de que o Muse espera um toque
-    // do Jonathas; o equivalente honesto entre comandos e
-    // "aguardando o proximo passo do Muse". Quem pede o toque dele
-    // e o Muse, falando ou no chat.
+    // sessao em si (AssistSession). A espera pelo toque do
+    // Jonathas tem sinal desde 2026-12-20: a devolutiva
+    // assist_feedback needs_tap, mostrada no detalhe abaixo.
     private var assistWasRunning = false
     private var assistJustEnded = false
     /** Checagem única do espelho de sessão obsoleto (processo
@@ -482,6 +479,25 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Devolutiva mais recente DESTA sessão (assist_feedback):
+        // durante o trabalho a explicação fica na tela, não só
+        // na notificação — needs_tap em especial ("precisa do
+        // seu toque") não pode deixar a caixa travada sem dizer
+        // por quê (regras de 2026-12-20).
+        if (sessionRunning) {
+            val fbPrefs = getSharedPreferences("assist_state", MODE_PRIVATE)
+            val fbMessage = fbPrefs.getString("last_feedback_message", null)
+            val fbSession = fbPrefs.getString("last_feedback_session", null)
+            if (!fbMessage.isNullOrBlank() &&
+                fbSession == AssistSession.sessionId
+            ) {
+                val fbTitle = AssistFeedbackPolicy.titleFor(
+                    fbPrefs.getString("last_feedback_status", "") ?: ""
+                )
+                detail.text = "${detail.text}\n\n$fbTitle: $fbMessage"
+            }
+        }
+
         // Antes da sessao: objetivo editavel + ditado + fluxo.
         // Durante: objetivo em destaque, contagem e PARAR — e a
         // caixa de pedido continua VISIVEL, limpa e desabilitada
@@ -523,6 +539,19 @@ class MainActivity : AppCompatActivity() {
         }
         if (goalInputState.clearText && goalInput.text.isNotEmpty()) {
             goalInput.setText("")
+        }
+        // Limpeza pendente gravada no fim da sessão (regra de
+        // 2026-12-20: "limpar o caixa de pedido"): cobre o fim
+        // que esta tela não observou (app em segundo plano,
+        // processo recriado, texto restaurado pelo Android).
+        // Limpa uma vez e consome o flag; nunca durante a sessão
+        // (o flag é removido no start).
+        val assistPrefs = getSharedPreferences("assist_state", MODE_PRIVATE)
+        if (!sessionRunning &&
+            assistPrefs.getBoolean("goal_box_clear_pending", false)
+        ) {
+            if (goalInput.text.isNotEmpty()) goalInput.setText("")
+            assistPrefs.edit().remove("goal_box_clear_pending").apply()
         }
         goalInput.isEnabled = goalInputState.inputEnabled
         goalInput.alpha = if (goalInputState.inputEnabled) 1f else 0.55f
@@ -1674,6 +1703,7 @@ class MainActivity : AppCompatActivity() {
             showFullHistory()
         }
         showSection(0)
+        handleOpenTabIntent(intent)
         refreshDriveSection()
         setupKeyExpirySpinner()
         refreshKeyExpiry()
@@ -1935,6 +1965,25 @@ class MainActivity : AppCompatActivity() {
             pickFolder.launch(null)
         }
         refreshFolders()
+    }
+
+    /** Toque na notificação de devolutiva abre direto na aba
+     *  Ajuda (extra open_tab do RelayService.notifyFeedback):
+     *  é lá que estão a devolutiva, o cartão da última sessão e
+     *  a caixa limpa para o próximo pedido. Consome o extra
+     *  para uma rotação/recriação não prender o usuário na aba. */
+    private fun handleOpenTabIntent(intent: Intent?) {
+        if (intent?.getStringExtra("open_tab") == "ajuda") {
+            intent.removeExtra("open_tab")
+            showSection(4)
+            refreshAssistSection()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenTabIntent(intent)
     }
 
     override fun onResume() {

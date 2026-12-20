@@ -651,3 +651,34 @@ aparelho:
       brilhando/pulsando devagar ao redor da tela, sem cobrir
       conteúdo nem bloquear toques; pílula PARAR visível e
       tocável; flash em ação direta; some ao finalizar. — ⏳
+
+## 17. Devolutiva da sessão + watch_id estável (2026-12-20)
+
+> Regras do Jonathas: devolutiva informando em vez de deixar
+> esperando; comando impossível = mensagem amigável; o app
+> recebe notificação e limpa a caixa de pedido.
+
+- [ ] **info:** sessão ativa → Muse envia feedback info:
+      notificação "Muse está trabalhando" com a mensagem,
+      detalhe na aba Ajuda mostra a devolutiva, sessão e
+      moldura continuam, caixa segue desabilitada. — ⏳
+- [ ] **needs_tap (dados móveis):** pedir desligar dados
+      móveis → tela do sistema abre, notificação "Muse precisa
+      do seu toque" explica, sessão continua; tocar o
+      interruptor → Muse confere e devolve done. — ⏳
+- [ ] **done:** notificação "Muse concluiu", moldura some,
+      caixa limpa e habilitada, microfone habilitado, cartão
+      da última sessão com a devolutiva; toque na notificação
+      abre a aba Ajuda. — ⏳
+- [ ] **failed:** pedido impossível → notificação "Muse não
+      conseguiu" com motivo amigável, mesmo fechamento do
+      done, sem erro cru em lugar nenhum. — ⏳
+- [ ] **Fechamento com app em segundo plano:** iniciar, sair
+      do app, Muse conclui → ao voltar, caixa limpa (flag
+      goal_box_clear_pending), sem objetivo antigo restaurado.
+      Rotacionar depois: continua limpa. — ⏳
+- [ ] **watch_id estável:** anotar o ID (Início, olho), 
+      desinstalar e reinstalar a mesma build, abrir o app:
+      ID igual ao anotado (vigias sem atualização). Rotacionar
+      muda o ID; instalação limpa após rotacionar volta ao ID
+      original (limite declarado). — ⏳
