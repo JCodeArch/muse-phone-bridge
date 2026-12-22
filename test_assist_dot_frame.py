@@ -58,14 +58,17 @@ def dot_center(left, top, right, bottom):
 check("bolinha: centro do alvo", dot_center(0, 100, 200, 300) == (100, 200))
 check("bolinha: sem alvo valido nao inventa posicao",
       dot_center(0, 0, 0, 0) is None and dot_center(10, 10, 5, 50) is None)
-check("politica Kotlin da bolinha (centro + raios)",
-      "fun dotCenter" in POLICY and "DOT_RADIUS_DP" in POLICY
-      and "DOT_RING_MAX_DP" in POLICY)
+check("politica Kotlin do circulo pulsante (centro + raios)",
+      "fun dotCenter" in POLICY and "CIRCLE_MIN_DP" in POLICY
+      and "CIRCLE_MAX_DP" in POLICY
+      and "CENTER_DOT_DP" in POLICY)
 
 # Bolinha animada no overlay, so com alvo, sem bloquear toque
-check("overlay desenha bolinha preenchida no alvo",
-      "drawCircle" in OVERLAY and "dotCenter" in OVERLAY)
-check("bolinha animada (ValueAnimator + invalidate, nada estatico)",
+check("overlay desenha circulo pulsante (contorno) no alvo",
+      "drawCircle" in OVERLAY and "dotCenter" in OVERLAY
+      and "CIRCLE_MIN_DP" in OVERLAY
+      and "Style.STROKE" in OVERLAY)
+check("circulo animado (ValueAnimator + invalidate, nada estatico)",
       "ValueAnimator" in OVERLAY and "invalidate()" in OVERLAY
       and "INFINITE" in OVERLAY)
 check("destaque NOT_TOUCHABLE (toque passa)",

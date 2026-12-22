@@ -22,10 +22,9 @@ import android.widget.TextView
  * permissão nova (SYSTEM_ALERT_WINDOW não é pedida).
  *
  * - Destaque: anel ao redor do alvo (texto encontrado na tela
- *   ou bounds do dump) + BOLINHA PISCANTE animada no centro do
- *   alvo (pedido do Jonathas, 2026-12-22: "ficasse piscando ali
- *   em cima do menu ou do ícone uma bolinha indicando onde eu
- *   tenho que tocar. Mas com efeito, nada estático"),
+ *   ou bounds do dump) + CÍRCULO PULSANTE animado no centro do
+ *   alvo (Jonathas, 2026-12-22: "Melhor no indicador ser um
+ *   círculo pulsando"; antes era bolinha preenchida),
  *   FLAG_NOT_TOUCHABLE — o toque do usuário passa direto; quem
  *   toca é ele, conforme a indicação. Sem alvo conhecido,
  *   nenhuma bolinha é inventada: só o cartão.
@@ -241,11 +240,11 @@ class AssistGuideOverlay(context: Context) {
         }
     }
 
-    /** Anel roxo ao redor do alvo + bolinha piscante animada
+    /** Anel roxo ao redor do alvo + círculo pulsante animado
      *  no centro dele (ponto de toque). A animação é um
-     *  ValueAnimator de fase 0..1 (900 ms, repetindo): a
-     *  bolinha pulsa de tamanho, um anel expansivo sai dela e
-     *  esmaece, e o alfa do conjunto respira — nada estático.
+     *  ValueAnimator de fase 0..1 (900 ms, repetindo): o
+     *  círculo expande/contrai, um eco sai dele e esmaece, e
+     *  o alfa do conjunto respira — nada estático.
      *  Redesenha por frame só enquanto o destaque está na
      *  tela (view pequena em custo: poucos círculos). */
     private class HighlightView(context: Context) : View(context) {
@@ -270,18 +269,25 @@ class AssistGuideOverlay(context: Context) {
             color = Color.parseColor("#7E57C2")
             alpha = 60
         }
-        private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+        private val circle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(4.5f)
             color = Color.parseColor("#7E57C2")
         }
-        private val dotBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(2.5f)
-            color = Color.WHITE
-        }
-        private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val circleUnderlay =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = dp(8f)
+                color = Color.WHITE
+                alpha = 220
+            }
+        private val echoRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(3f)
+            color = Color.parseColor("#7E57C2")
+        }
+        private val centerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
             color = Color.parseColor("#7E57C2")
         }
 
@@ -329,26 +335,37 @@ class AssistGuideOverlay(context: Context) {
             val radius = dp(14f)
             canvas.drawRoundRect(rect, radius, radius, halo)
             canvas.drawRoundRect(rect, radius, radius, ring)
-            // Bolinha piscante no centro do alvo: anel expansivo
-            // esmaecendo + bolinha pulsando com borda branca
-            // (legível sobre qualquer fundo/menu/ícone).
+            // Círculo pulsante no centro do alvo (elemento
+            // principal do indicador): contorno grosso roxo
+            // sobre contorno branco (legível em qualquer fundo)
+            // expandindo/contraindo em ciclo, eco expansivo
+            // esmaecendo e ponto central pequeno marcando o
+            // centro do toque.
             val center = AssistGuidePolicy.dotCenter(
                 t.left, t.top, t.right, t.bottom
             ) ?: return
             val (cx, cy) = center
-            val ringRadius = dp(AssistGuidePolicy.DOT_RADIUS_DP) +
-                phase * dp(
-                    AssistGuidePolicy.DOT_RING_MAX_DP -
-                        AssistGuidePolicy.DOT_RADIUS_DP
+            val pulse01 = (kotlin.math.sin(
+                phase * 2f * Math.PI.toFloat()
+            ) + 1f) / 2f
+            val circleRadius = dp(AssistGuidePolicy.CIRCLE_MIN_DP) +
+                pulse01 * dp(
+                    AssistGuidePolicy.CIRCLE_MAX_DP -
+                        AssistGuidePolicy.CIRCLE_MIN_DP
                 )
-            dotRing.alpha = (200 * (1f - phase)).toInt()
-            canvas.drawCircle(cx, cy, ringRadius, dotRing)
-            val dotRadius = dp(AssistGuidePolicy.DOT_RADIUS_DP) *
-                (0.85f + 0.3f * kotlin.math.sin(
-                    phase * 2f * Math.PI.toFloat()
-                ).let { (it + 1f) / 2f })
-            canvas.drawCircle(cx, cy, dotRadius, dot)
-            canvas.drawCircle(cx, cy, dotRadius, dotBorder)
+            val echoRadius = dp(AssistGuidePolicy.CIRCLE_MIN_DP) +
+                phase * dp(
+                    AssistGuidePolicy.CIRCLE_MAX_DP -
+                        AssistGuidePolicy.CIRCLE_MIN_DP
+                )
+            echoRing.alpha = (180 * (1f - phase)).toInt()
+            canvas.drawCircle(cx, cy, echoRadius, echoRing)
+            canvas.drawCircle(cx, cy, circleRadius, circleUnderlay)
+            canvas.drawCircle(cx, cy, circleRadius, circle)
+            canvas.drawCircle(
+                cx, cy, dp(AssistGuidePolicy.CENTER_DOT_DP),
+                centerDot
+            )
         }
     }
 }

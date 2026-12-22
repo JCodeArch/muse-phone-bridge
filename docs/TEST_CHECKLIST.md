@@ -825,3 +825,8 @@ aparelho:
       seguindo o indicador, nunca sobre o alvo. — ⏳
 - [ ] **Sem alvo:** cartão no rodapé acima do PARAR; botões
       Já fiz/Cancelar e PARAR tocáveis. — ⏳
+
+- [ ] **Círculo pulsante:** indicador é um círculo/anel roxo
+      pulsando (expande/contrai) sobre o item, com ponto
+      central pequeno — não bolinha preenchida; toque passa
+      direto. — ⏳

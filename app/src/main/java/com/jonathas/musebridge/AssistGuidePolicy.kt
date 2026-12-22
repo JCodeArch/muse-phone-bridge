@@ -27,11 +27,14 @@ import org.json.JSONObject
  */
 object AssistGuidePolicy {
 
-    /** Bolinha piscante no ponto de toque (2026-12-22): raio
-     *  da bolinha preenchida e raio maximo do anel expansivo
-     *  animado ao redor dela. */
-    const val DOT_RADIUS_DP = 9f
-    const val DOT_RING_MAX_DP = 30f
+    /** Indicador do alvo: CÍRCULO pulsante (Jonathas,
+     *  2026-12-22: "Melhor no indicador ser um círculo
+     *  pulsando") — contorno animado expandindo/contraindo ao
+     *  redor do ponto de toque, com ponto central pequeno.
+     *  Raios mínimo/máximo do círculo e do ponto central. */
+    const val CIRCLE_MIN_DP = 16f
+    const val CIRCLE_MAX_DP = 36f
+    const val CENTER_DOT_DP = 4f
 
     /** Centro da bolinha = centro do alvo conhecido. Retangulo
      *  invalido/vazio devolve null: sem alvo conhecido, nenhuma

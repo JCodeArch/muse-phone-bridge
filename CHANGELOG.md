@@ -2,6 +2,10 @@
 
 ## Não lançado — posição do cartão do guia pelo indicador
 
+- Indicador do alvo vira círculo pulsante (pedido
+  2026-12-22: "Melhor no indicador ser um círculo
+  pulsando"): contorno animado expandindo/contraindo sobre o
+  item, ponto central pequeno, sem bloquear o toque.
 - Cartão do guia não sobrepõe mais o menu alvo (screenshot
   2026-12-22, #240): posição calculada a partir do
   indicador/alvo — alvo na metade inferior, cartão no topo;
