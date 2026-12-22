@@ -18,9 +18,10 @@ import org.json.JSONObject
  *
  * O serviço SÓ lê a árvore da janela ativa e executa gestos/ações sob
  * demanda: não escuta eventos continuamente nem lê notificações. O
- * único evento observado é TYPE_WINDOW_STATE_CHANGED, só para saber o
- * pacote/activity em primeiro plano (config: typeWindowStateChanged
- * apenas, ver res/xml/assist_service_config.xml).
+ * eventos observados são TYPE_WINDOW_STATE_CHANGED (pacote/activity
+ * em primeiro plano) e TYPE_VIEW_SCROLLED (reposicionar a bolinha
+ * do modo guiado na rolagem; sem guia ativo, ignorado) — ver
+ * res/xml/assist_service_config.xml.
  *
  * Tudo aqui roda na main thread (gestos e ações de nó exigem isso);
  * o AssistBridge posta o trabalho aqui e aguarda o resultado.
@@ -104,7 +105,21 @@ class MuseAssistService : AccessibilityService() {
         if (AssistGuideState.isActive) refreshGuide()
     }
 
+    /** Último reposicionamento do guia por rolagem (throttle). */
+    private var lastGuideScrollRefreshMs = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Rolagem durante o guia: a bolinha acompanha o alvo
+        // (reprocurado pelo texto). Throttle de 150 ms para não
+        // redesenhar a cada frame de scroll; sem guia, ignora.
+        if (event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            if (!AssistGuideState.isActive) return
+            val now = System.currentTimeMillis()
+            if (now - lastGuideScrollRefreshMs < 150L) return
+            lastGuideScrollRefreshMs = now
+            mainHandler.post { refreshGuide() }
+            return
+        }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         event.packageName?.toString()?.let { currentPackage = it }
         event.className?.toString()?.let { currentActivity = it }
@@ -138,7 +153,12 @@ class MuseAssistService : AccessibilityService() {
             if (step.targetText.isNotEmpty()) {
                 target = findNodeBounds(step.targetText)
             }
-            if (target == null && step.bounds != null) {
+            // Bounds do dump só valem sem target_text: com texto,
+            // alvo não encontrado (rolou para fora/sumiu) esconde
+            // a bolinha em vez de apontar posição velha inventada.
+            if (target == null && step.targetText.isEmpty() &&
+                step.bounds != null
+            ) {
                 target = Rect(
                     step.bounds[0], step.bounds[1],
                     step.bounds[2], step.bounds[3]

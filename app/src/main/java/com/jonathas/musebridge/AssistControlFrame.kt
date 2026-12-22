@@ -33,10 +33,19 @@ import android.widget.Button
  * serviço), e a notificação persistente com PARAR continua como
  * segunda camada.
  *
- * 1. Moldura: tela cheia, FLAG_NOT_TOUCHABLE — nunca intercepta
- *    toque do usuário nem do gesto do Muse. Redesenho discreto
+ * 1. Moldura: tela cheia EDGE-TO-EDGE, na borda física do
+ *    celular (pedido do Jonathas, 2026-12-22: "a borda que você
+ *    coloca só ao redor do aplicativo, mas tem que colocar na
+ *    borda do celular da pessoa"): FLAG_LAYOUT_NO_LIMITS +
+ *    layoutInDisplayCutoutMode ALWAYS (API 28+) para a janela
+ *    cobrir também barras do sistema/recorte, sobre qualquer
+ *    app (Configurações inclusive), e núcleo flush na borda.
+ *    FLAG_NOT_TOUCHABLE — nunca intercepta toque do usuário
+ *    nem do gesto do Muse, nem os gestos de borda do sistema
+ *    (a janela não recebe toque nenhum). Redesenho discreto
  *    (2026-12-21, "a moldura ainda está ridícula"): borda fina
- *    elegante com halo suave, sem a fumaça exagerada da #234.
+ *    elegante com halo suave, sem a fumaça exagerada da #234,
+ *    pulso suave animado (nada estático).
  *    E SÓ aparece quando o Muse realmente conectou E confirmou
  *    o pedido (ack) — durante a espera, nada de moldura, só o
  *    status na aba Ajuda. Ao finalizar, some (hide()).
@@ -101,9 +110,19 @@ class AssistControlFrame(context: Context, onStop: () -> Unit) {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 android.graphics.PixelFormat.TRANSLUCENT
-            ).apply { gravity = Gravity.TOP or Gravity.START }
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                // Borda física da tela, inclusive área do
+                // recorte (API 28+; abaixo, NO_LIMITS basta).
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams
+                            .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+            }
             try {
                 windowManager.addView(frameView, params)
                 frameShown = true
@@ -199,11 +218,13 @@ class AssistControlFrame(context: Context, onStop: () -> Unit) {
             context.resources.displayMetrics
         )
 
-        /** Borda fina e discreta (2026-12-21): núcleo de 3 dp a
-         *  5 dp da borda da tela + halo suave de 9 dp. Sem
-         *  fumaça: indicador elegante de controle, não decoração
-         *  gritando sobre o conteúdo. */
-        private val centerInsetPx = dp(5f)
+        /** Borda fina e discreta, FLUSH na borda física do
+         *  celular (2026-12-22): núcleo de 3 dp centrado a
+         *  1,5 dp da borda (metade da largura: a borda externa
+         *  do traço encosta no limite da tela) + halo suave de
+         *  9 dp vazando para dentro. Sem fumaça: indicador
+         *  elegante de controle, não decoração gritando. */
+        private val centerInsetPx = dp(1.5f)
         private val radiusPx = dp(22f)
 
         /** (largura dp, alfa, borrão dp, cor): halo + núcleo. */

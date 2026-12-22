@@ -21,9 +21,18 @@ import android.widget.TextView
  * TYPE_ACCESSIBILITY_OVERLAY — mesma rota da moldura, sem
  * permissão nova (SYSTEM_ALERT_WINDOW não é pedida).
  *
- * - Destaque: anel pulsante ao redor do alvo (texto encontrado na
- *   tela ou bounds do dump), FLAG_NOT_TOUCHABLE — o toque do
- *   usuário passa direto; quem toca é ele, conforme a indicação.
+ * - Destaque: anel ao redor do alvo (texto encontrado na tela
+ *   ou bounds do dump) + BOLINHA PISCANTE animada no centro do
+ *   alvo (pedido do Jonathas, 2026-12-22: "ficasse piscando ali
+ *   em cima do menu ou do ícone uma bolinha indicando onde eu
+ *   tenho que tocar. Mas com efeito, nada estático"),
+ *   FLAG_NOT_TOUCHABLE — o toque do usuário passa direto; quem
+ *   toca é ele, conforme a indicação. Sem alvo conhecido,
+ *   nenhuma bolinha é inventada: só o cartão.
+ * - Janela do destaque EDGE-TO-EDGE (FLAG_LAYOUT_NO_LIMITS +
+ *   cutout ALWAYS): coordenadas do alvo são da tela física
+ *   inteira; sem isso a janela ficava dentro das barras do
+ *   sistema e a bolinha deslocava do item real.
  * - Cartão inferior: "Passo i de n: <instrução>" + botões
  *   "Já fiz / Próximo" e "Cancelar guia". Cobre só o próprio
  *   retângulo, no rodapé, para não esconder o alvo no meio da
@@ -145,9 +154,19 @@ class AssistGuideOverlay(context: Context) {
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     android.graphics.PixelFormat.TRANSLUCENT
-                ).apply { gravity = Gravity.TOP or Gravity.START }
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    // Borda física da tela, inclusive área do
+                    // recorte (API 28+; abaixo, NO_LIMITS basta).
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams
+                                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    }
+                }
                 try {
                     windowManager.addView(highlight, params)
                     highlightShown = true
@@ -181,34 +200,54 @@ class AssistGuideOverlay(context: Context) {
         }
     }
 
-    /** Anel roxo pulsante ao redor do alvo + seta curta acima.
-     *  Desenha no retângulo expandido; o pulso é do alfa da view
-     *  (sem redesenho por frame). */
+    /** Anel roxo ao redor do alvo + bolinha piscante animada
+     *  no centro dele (ponto de toque). A animação é um
+     *  ValueAnimator de fase 0..1 (900 ms, repetindo): a
+     *  bolinha pulsa de tamanho, um anel expansivo sai dela e
+     *  esmaece, e o alfa do conjunto respira — nada estático.
+     *  Redesenha por frame só enquanto o destaque está na
+     *  tela (view pequena em custo: poucos círculos). */
     private class HighlightView(context: Context) : View(context) {
         var target: RectF? = null
         private var pulse: android.animation.ObjectAnimator? = null
+        private var dotAnim: android.animation.ValueAnimator? = null
+        private var phase = 0f
+
+        private fun dp(v: Float): Float = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, v,
+            context.resources.displayMetrics
+        )
+
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 3.5f,
-                context.resources.displayMetrics
-            )
+            strokeWidth = dp(3.5f)
             color = Color.parseColor("#7E57C2")
         }
         private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 10f,
-                context.resources.displayMetrics
-            )
+            strokeWidth = dp(10f)
             color = Color.parseColor("#7E57C2")
             alpha = 60
+        }
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#7E57C2")
+        }
+        private val dotBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2.5f)
+            color = Color.WHITE
+        }
+        private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3f)
+            color = Color.parseColor("#7E57C2")
         }
 
         fun startPulse() {
             pulse?.cancel()
             pulse = android.animation.ObjectAnimator.ofFloat(
-                this, View.ALPHA, 0.55f, 1f
+                this, View.ALPHA, 0.75f, 1f
             ).apply {
                 duration = 900
                 repeatCount =
@@ -217,29 +256,58 @@ class AssistGuideOverlay(context: Context) {
                     android.animation.ObjectAnimator.REVERSE
                 start()
             }
+            dotAnim?.cancel()
+            dotAnim = android.animation.ValueAnimator.ofFloat(
+                0f, 1f
+            ).apply {
+                duration = 900
+                repeatCount =
+                    android.animation.ValueAnimator.INFINITE
+                addUpdateListener { anim ->
+                    phase = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
         }
 
         fun stopPulse() {
             pulse?.cancel()
             pulse = null
+            dotAnim?.cancel()
+            dotAnim = null
         }
 
         override fun onDraw(canvas: Canvas) {
             val t = target ?: return
-            val pad = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 8f,
-                context.resources.displayMetrics
-            )
+            val pad = dp(8f)
             val rect = RectF(
                 t.left - pad, t.top - pad,
                 t.right + pad, t.bottom + pad
             )
-            val radius = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 14f,
-                context.resources.displayMetrics
-            )
+            val radius = dp(14f)
             canvas.drawRoundRect(rect, radius, radius, halo)
             canvas.drawRoundRect(rect, radius, radius, ring)
+            // Bolinha piscante no centro do alvo: anel expansivo
+            // esmaecendo + bolinha pulsando com borda branca
+            // (legível sobre qualquer fundo/menu/ícone).
+            val center = AssistGuidePolicy.dotCenter(
+                t.left, t.top, t.right, t.bottom
+            ) ?: return
+            val (cx, cy) = center
+            val ringRadius = dp(AssistGuidePolicy.DOT_RADIUS_DP) +
+                phase * dp(
+                    AssistGuidePolicy.DOT_RING_MAX_DP -
+                        AssistGuidePolicy.DOT_RADIUS_DP
+                )
+            dotRing.alpha = (200 * (1f - phase)).toInt()
+            canvas.drawCircle(cx, cy, ringRadius, dotRing)
+            val dotRadius = dp(AssistGuidePolicy.DOT_RADIUS_DP) *
+                (0.85f + 0.3f * kotlin.math.sin(
+                    phase * 2f * Math.PI.toFloat()
+                ).let { (it + 1f) / 2f })
+            canvas.drawCircle(cx, cy, dotRadius, dot)
+            canvas.drawCircle(cx, cy, dotRadius, dotBorder)
         }
     }
 }

@@ -27,6 +27,22 @@ import org.json.JSONObject
  */
 object AssistGuidePolicy {
 
+    /** Bolinha piscante no ponto de toque (2026-12-22): raio
+     *  da bolinha preenchida e raio maximo do anel expansivo
+     *  animado ao redor dela. */
+    const val DOT_RADIUS_DP = 9f
+    const val DOT_RING_MAX_DP = 30f
+
+    /** Centro da bolinha = centro do alvo conhecido. Retangulo
+     *  invalido/vazio devolve null: sem alvo conhecido, nenhuma
+     *  posicao e inventada (so o cartao do passo aparece). */
+    fun dotCenter(
+        left: Float, top: Float, right: Float, bottom: Float
+    ): Pair<Float, Float>? {
+        if (right <= left || bottom <= top) return null
+        return (left + right) / 2f to (top + bottom) / 2f
+    }
+
     const val MAX_STEPS = 12
     const val MAX_STEP_CHARS = 200
     const val MAX_TARGET_CHARS = 80

@@ -785,3 +785,26 @@ aparelho:
       desfecho. — ⏳
 - [ ] **Cancelar guia não encerra:** cancelar no meio mantém a
       sessão para outro caminho; Parar encerra. — ⏳
+
+## 22. Bolinha piscante + moldura na borda do celular (2026-12-22)
+
+> Pedido do Jonathas: bolinha piscando com efeito sobre o
+> menu/ícone onde tocar durante a instrução na tela, nada
+> estático; e a borda na borda do celular, não só ao redor do
+> aplicativo.
+
+- [ ] **Bolinha no alvo:** passo do guia com alvo conhecido →
+      bolinha roxa pulsante com anel expansivo sobre o item,
+      animada, toque passa direto nela. — ⏳
+- [ ] **Bolinha acompanha:** rolar a tela durante o passo → a
+      bolinha segue o item; item fora da tela → bolinha some
+      (não aponta lugar errado), cartão continua. — ⏳
+- [ ] **Sem alvo, sem invenção:** passo sem target_text/bounds
+      → só cartão, nenhuma bolinha em posição chutada. — ⏳
+- [ ] **Moldura na borda física:** sessão confirmada em outro
+      app (Configurações) → borda roxa fina encostada no limite
+      da tela, inclusive sobre barras do sistema/recorte,
+      pulsando suave; gestos de borda do sistema funcionam. — ⏳
+- [ ] **Moldura só conectado:** na espera, nenhuma moldura;
+      após o Muse confirmar, moldura + PARAR; ao encerrar,
+      some tudo. — ⏳

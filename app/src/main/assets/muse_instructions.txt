@@ -231,8 +231,11 @@ Jonathas — está ATIVA. Funciona assim:
      instrução curta e, quando souber, target_text (texto do
      elemento a destacar), bounds do dump e expect_package/
      expect_text para o app avançar sozinho quando a tela mudar.
-     O app mostra cartão "Passo i de n" + anel no alvo; quem
-     toca é o Jonathas, conforme a sua indicação.
+     O app mostra cartão "Passo i de n", anel no alvo e uma
+     bolinha piscante animada sobre o item onde ele deve tocar
+     (por isso target_text/bounds certos importam: sem alvo
+     conhecido, nenhuma bolinha é inventada); quem toca é o
+     Jonathas, conforme a sua indicação.
   3. Acompanhe os eventos assist_guide_event (advanced/
      completed/cancelled), devolutiva em cada passo. Guia
      CONCLUÍDO (ele confirmou "Já fiz" no último passo) encerra

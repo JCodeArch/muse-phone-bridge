@@ -14,6 +14,16 @@
   com a tela liberada) e confirmação breve do resultado de
   30 s → 8 s, dispensável ao tocar na caixa de novo pedido,
   nunca bloqueando caixa/Iniciar.
+- Bolinha piscante no alvo do guia (pedido 2026-12-22):
+  bolinha preenchida pulsante + anel expansivo animado sobre o
+  menu/ícone/item onde tocar, NOT_TOUCHABLE, acompanhando a
+  rolagem pelo texto do alvo; sem alvo conhecido, nada é
+  inventado (só o cartão). Bounds velho não aponta posição
+  errada após rolar.
+- Moldura na borda do celular: janela edge-to-edge
+  (FLAG_LAYOUT_NO_LIMITS + cutout ALWAYS) com núcleo flush na
+  borda física da tela, sobre qualquer app — não só ao redor
+  do Bridge. Segue só pós-ack, pulso suave, PARAR tocável.
 - Cliente Muse ouve eventos do guia sem bloquear no stdin;
   guia concluído/sessão já encerrada = sucesso limpo (exit 0),
   sem enviar speak/done numa sessão morta. Instruções v14.
