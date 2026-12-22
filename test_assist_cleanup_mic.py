@@ -10,7 +10,7 @@ Causas: (1) timeline_json/last_summary persistiam e a UI
 mostrava a linha do tempo da ultima sessao para sempre;
 (2) icone como drawable composto de MaterialButton, que
 desloca o icone. Correcao: AssistSessionCleanupPolicy (resultado
-breve por 30 s, timeline so durante a sessao), espelho apagado
+breve por 8 s, timeline so durante a sessao), espelho apagado
 no fim e no start, ImageButton com src+scaleType center.
 
 Teste de fonte + espelho da politica pura (Kotlin nao compila
@@ -41,7 +41,7 @@ def check(name, ok):
 
 
 # Espelho da politica pura
-RESULT_VISIBLE_MS = 30_000
+RESULT_VISIBLE_MS = 8_000
 
 
 def show_result(now, last_end, running):
@@ -55,18 +55,18 @@ def show_timeline(running, count):
 
 
 check("resultado breve: dentro da janela aparece",
-      show_result(100_000, 90_000, False))
+      show_result(97_000, 90_000, False))
 check("resultado breve: depois da janela some (dia seguinte)",
       not show_result(90_000 + 86_400_000, 90_000, False))
 check("resultado breve: nunca durante sessao nova",
-      not show_result(100_000, 90_000, True))
+      not show_result(97_000, 90_000, True))
 check("resultado breve: sem fim registrado nao aparece",
       not show_result(100_000, 0, False))
 check("timeline: so durante a sessao",
       show_timeline(True, 3) and not show_timeline(False, 3)
       and not show_timeline(True, 0))
-check("politica Kotlin com janela de 30 s",
-      "RESULT_VISIBLE_MS = 30_000L" in POLICY
+check("politica Kotlin com janela de 8 s (sem demora p/ nova sessao)",
+      "RESULT_VISIBLE_MS = 8_000L" in POLICY
       and "fun showResult" in POLICY and "fun showTimeline" in POLICY)
 
 # Limpeza no fim (todos os caminhos passam por endLocked)

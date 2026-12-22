@@ -19,8 +19,11 @@ package com.jonathas.musebridge
  */
 object AssistSessionCleanupPolicy {
 
-    /** Janela da confirmação breve do resultado após o fim. */
-    const val RESULT_VISIBLE_MS = 30_000L
+    /** Janela da confirmação breve do resultado após o fim.
+     *  8 s (era 30 s): ela nunca bloqueia caixa/Iniciar, e 30 s
+     *  lia como demora para a próxima sessão (2026-12-22).
+     *  Tocar na caixa de novo pedido dispensa na hora. */
+    const val RESULT_VISIBLE_MS = 8_000L
 
     /**
      * A confirmação breve aparece só sem sessão rodando e dentro

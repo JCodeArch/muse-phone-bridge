@@ -21,7 +21,7 @@ fala funcionam, timeline avisa); device-info com modelo/
 fabricante/Android/acessibilidade; assist_guide com cartao+
 destaque (overlay de acessibilidade, sem permissao nova) e
 degradacao notificacao+aba Ajuda; moldura fina discreta e SO
-apos ack; instrucoes v13."""
+apos ack; instrucoes v14."""
 import pathlib
 import sys
 
@@ -132,9 +132,9 @@ check("moldura fina sem fumaca exagerada",
 check("moldura some no fim",
       "controlFrame.hide()" in SERVICE)
 
-# --- Instrucoes v13 ---
-check("instrucoes v13", "Muse Bridge v13" in INSTR)
-check("relay envia versao 13", 'put("version", 13)' in RELAY)
+# --- Instrucoes v14 ---
+check("instrucoes v14", "Muse Bridge v14" in INSTR)
+check("relay envia versao 14", 'put("version", 14)' in RELAY)
 check("regra do guia literal nas instrucoes",
       "guiar o caminho inteiro" in INSTR and
       "assist_guide" in INSTR and "device-info" in INSTR)

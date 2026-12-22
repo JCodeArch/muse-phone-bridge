@@ -1,5 +1,23 @@
 # Changelog
 
+## Não lançado — encerramento automático + nova sessão sem demora
+
+- Guia concluído encerra a sessão sozinho (pedido 2026-12-22,
+  após o teste do modo guiado passar): usuário confirma "Já
+  fiz" no último passo → devolutiva de conclusão + notificação
+  + evento ao Muse + end("guide_completed") automático, com
+  limpeza e caixa liberada na hora, sem depender de feedback
+  done do Muse. Cancelar o guia não encerra; needs_tap segue
+  aguardando o toque.
+- Nova sessão sem demora: cooldown de 60 s entre sessões
+  zerado (era a causa da espera: recusava o novo Iniciar mesmo
+  com a tela liberada) e confirmação breve do resultado de
+  30 s → 8 s, dispensável ao tocar na caixa de novo pedido,
+  nunca bloqueando caixa/Iniciar.
+- Cliente Muse ouve eventos do guia sem bloquear no stdin;
+  guia concluído/sessão já encerrada = sucesso limpo (exit 0),
+  sem enviar speak/done numa sessão morta. Instruções v14.
+
 ## Não lançado — limpeza ao encerrar + microfone centralizado
 
 - Aba Ajuda limpa ao fim da sessão (pedido 2026-12-22): linha

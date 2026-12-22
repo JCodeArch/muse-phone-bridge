@@ -195,7 +195,9 @@ etc.) e registra a recusa no log.
    acessibilidade; o pareamento é revogado; a chave expira; o relay cai.
    Ao terminar, o app envia `assist-ended` ao Muse, remove o banner,
    registra o resumo no log e **nunca** reabre a sessão sozinha.
-7. **Uma sessão por vez**, com cooldown de 60 s entre sessões.
+7. **Uma sessão por vez**, sem cooldown entre sessões (zerado em
+   2026-12-22 a pedido do Jonathas; sessão só começa com toque físico
+   no aparelho, o que continua sendo a barreira contra abuso).
 
 ### 3.3 Verificação de que o peer é o Muse legítimo (P1)
 

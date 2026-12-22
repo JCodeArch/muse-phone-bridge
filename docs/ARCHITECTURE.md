@@ -508,12 +508,13 @@ Detalhes e ameaças em `docs/REMOTE_ASSISTANCE_SECURITY.md`. O estado
 
 - **Só começa com toque físico no celular** (aba Ajuda, com objetivo
   escrito). Nenhum comando remoto inicia sessão. Pré-condições:
-  nenhuma sessão ativa, cooldown respeitado, objetivo não vazio, rede
+  nenhuma sessão ativa, objetivo não vazio, rede
   permitida (mesma regra dos uploads: Wi-Fi por padrão), chave não
   expirada e serviço de acessibilidade ativo.
 - **Limites:** duração máxima **15 min** (`SESSION_MAX_MS`), idle de
-  **3 min** sem comando validado (`IDLE_TIMEOUT_MS`), cooldown de
-  **60 s** entre sessões (`COOLDOWN_BETWEEN_SESSIONS_MS`), no máximo
+  **3 min** sem comando validado (`IDLE_TIMEOUT_MS`), **sem cooldown**
+  entre sessões (zerado em 2026-12-22 a pedido do Jonathas: encerrou,
+  pode iniciar outra na hora), no máximo
   **150 ações** (`MAX_ACTIONS_PER_SESSION`) e **1 ação a cada 2 s**
   (`MIN_ACTION_INTERVAL_MS`). Dump de tela: só texto da janela ativa,
   no máximo **200 nós** e **8 KiB** (`MAX_DUMP_NODES`,
@@ -685,9 +686,11 @@ sessão; `upload-start/progress/done/error` e
    dump novo após cada ação. Antes de cada toque, o indicador aparece
    no ponto exato.
 4. A sessão termina por expiração (15 min), idle (3 min), PARAR, tela
-   apagada, revogação/expiração da chave ou `assist_end`; o app avisa
+   apagada, revogação/expiração da chave, `assist_end`, devolutiva
+   terminal ou guia concluído e confirmado pelo usuário
+   (`guide_completed`, automático desde 2026-12-22); o app avisa
    `assist-ended`, remove banner/indicador, zera a chave da sessão e
-   impõe o cooldown de 60 s. Resumo em
+   libera nova sessão na hora (sem cooldown). Resumo em
    `docs/REMOTE_ASSISTANCE_SECURITY.md`.
 
 ## Números do sistema (e suas fontes)
@@ -716,7 +719,7 @@ sessão; `upload-start/progress/done/error` e
 | Fila de saída: TTL comum / curto | 120 s / 30 s | `OutboundQueue:TTL_QUEUE_MS/TTL_SHORT_MS` |
 | Fila de saída: limites | 64 entradas, 2 MiB, entrada ≤ 700.000 bytes | `OutboundQueue:MAX_ENTRIES/MAX_BYTES/MAX_ENTRY_BYTES` |
 | Varredura da fila | a cada 15 s enquanto não vazia | `RelayService:OUTBOUND_SWEEP_MS` |
-| Sessão de assistência | 15 min, idle 3 min, cooldown 60 s, 150 ações, 1 ação/2 s | `AssistPolicy:SESSION_MAX_MS/IDLE_TIMEOUT_MS/COOLDOWN_BETWEEN_SESSIONS_MS/MAX_ACTIONS_PER_SESSION/MIN_ACTION_INTERVAL_MS` |
+| Sessão de assistência | 15 min, idle 3 min, sem cooldown, 150 ações, 1 ação/2 s | `AssistPolicy:SESSION_MAX_MS/IDLE_TIMEOUT_MS/COOLDOWN_BETWEEN_SESSIONS_MS/MAX_ACTIONS_PER_SESSION/MIN_ACTION_INTERVAL_MS` |
 | Dump de tela | ≤ 200 nós, ≤ 8 KiB, texto ≤ 100 caracteres | `AssistPolicy:MAX_DUMP_NODES/MAX_DUMP_BYTES`; `ScreenDump:MAX_TEXT_LEN` |
 | Texto do `assist_type` | ≤ 500 caracteres | `RelayService:handleAssistCommand` |
 | Timeout de ação de assistência | 8 s (tap/swipe/type), 5 s (demais) | `RelayService:handleAssistCommand` |

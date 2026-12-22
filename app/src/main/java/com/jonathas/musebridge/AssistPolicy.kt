@@ -26,7 +26,13 @@ object AssistPolicy {
     // Sessão (Q2: 15 min padrão, 3 min sem comando para encerrar).
     const val SESSION_MAX_MS = 15 * 60 * 1000L
     const val IDLE_TIMEOUT_MS = 3 * 60 * 1000L
-    const val COOLDOWN_BETWEEN_SESSIONS_MS = 60_000L
+    // Sem espera entre sessões (pedido do Jonathas, 2026-12-22:
+    // "não deveria demorar tanto para eu poder iniciar outra
+    // sessão"). O cooldown de 60 s recusava o novo Iniciar mesmo
+    // com a tela já liberada. Quem limita abuso continua sendo:
+    // sessão só com toque físico no aparelho, uma por vez,
+    // expiração/idle, teto de ações e rate limit de ação.
+    const val COOLDOWN_BETWEEN_SESSIONS_MS = 0L
     const val MAX_ACTIONS_PER_SESSION = 150
     const val MIN_ACTION_INTERVAL_MS = 2_000L
 

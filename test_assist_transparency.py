@@ -220,8 +220,8 @@ check("cliente ignora assist-start reenviado durante comando",
 
 
 # 10. Instrucoes v12
-check("instrucoes v13 (arquivo e versao enviada)",
-      "Muse Bridge v13" in INSTR and 'put("version", 13)' in RELAY)
+check("instrucoes v14 (arquivo e versao enviada)",
+      "Muse Bridge v14" in INSTR and 'put("version", 14)' in RELAY)
 check("v12: regra de transparencia literal + ack + info imediata",
       "TRANSPARÊNCIA EM TEMPO REAL" in INSTR
       and "assist_ack" in INSTR

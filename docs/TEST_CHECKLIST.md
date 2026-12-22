@@ -761,3 +761,27 @@ aparelho:
 - [ ] **Microfone centrado:** ícone exatamente no centro do
       botão roxo; ouvindo, ícone parar centrado no botão
       vermelho pulsante; alinhado com a caixa de pedido. — ⏳
+
+## 21. Encerramento automático + nova sessão sem demora (2026-12-22)
+
+> Pedido do Jonathas após o modo guiado passar no aparelho:
+> encerrar a sessão automaticamente quando finalizar o processo
+> e ele confirmar que deu certo; e não demorar para iniciar
+> outra sessão (causa: cooldown de 60 s + sessão aberta após o
+> guia + confirmação de 30 s).
+
+- [ ] **Guia concluído fecha sozinho:** concluir o último passo
+      ("Já fiz") → notificação "Muse concluiu", moldura some,
+      caixa limpa e habilitada, sem tocar em Parar e sem o
+      Muse mandar done depois. — ⏳
+- [ ] **Nova sessão na hora:** logo após encerrar (guia, done,
+      Parar), escrever novo objetivo e tocar em Iniciar →
+      começa imediatamente, sem "Aguarde um pouco". — ⏳
+- [ ] **Confirmação breve não trava:** cartão do resultado some
+      em ~8 s ou ao tocar na caixa de novo pedido; caixa e
+      Iniciar funcionam durante ele. — ⏳
+- [ ] **needs_tap não fecha cedo:** pedido que precisa do toque
+      mantém a sessão aberta com a explicação até o toque e o
+      desfecho. — ⏳
+- [ ] **Cancelar guia não encerra:** cancelar no meio mantém a
+      sessão para outro caminho; Parar encerra. — ⏳

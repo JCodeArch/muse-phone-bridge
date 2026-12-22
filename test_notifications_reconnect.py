@@ -108,8 +108,8 @@ check("onCreate zera working/progresso herdados de processo morto",
       bool(re.search(r"onCreate\(\).*?putBoolean\(\"working\", false\)",
                      RELAY, re.S)))
 # Achados das outras frentes (2026-12-13)
-check("instruções enviadas com version 13 (texto v13, transparencia+guia)",
-      'put("version", 13)' in RELAY and 'put("version", 7)' not in RELAY)
+check("instruções enviadas com version 14 (texto v14, transparencia+guia)",
+      'put("version", 14)' in RELAY and 'put("version", 7)' not in RELAY)
 check("cifrar+enviar serializado (ordem de seq = ordem no socket)",
       "sendLock" in RELAY and RELAY.count("synchronized(sendLock)") >= 2)
 check("teto de cifra registra e pede época nova",

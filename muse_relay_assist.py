@@ -90,6 +90,10 @@ Comandos:
         "com.android.settings","expect_text":"Versao"}]}
         Acompanhe assist_guide_event ate completed/cancelled;
         nunca so jogue o passo a passo em texto e encerre.
+        Guia CONCLUIDO (Jonathas confirmou "Ja fiz" no ultimo
+        passo) encerra a sessao AUTOMATICAMENTE no app, com
+        devolutiva e caixa limpa: nao envie speak/feedback done
+        depois — este cliente trata como sucesso e sai limpo.
     feedback <info|needs_tap|done|failed> <mensagem...>
         Devolutiva da sessao (regras do Jonathas, 2026-12-20):
         o app mostra NOTIFICACAO com a mensagem, exibe na aba
@@ -139,9 +143,11 @@ decisoes do Jonathas §8):
 import hashlib
 import hmac as hmac_mod
 import json
+import queue
 import shlex
 import struct
 import sys
+import threading
 import time
 
 from muse_relay_e2e import PeerOfflineError, RelayConnection, auth_key, b64e
@@ -516,6 +522,53 @@ class AssistSession:
         # replayed_seq. Sem ele (app antigo), comeca do zero como
         # antes — um processo interativo por sessao.
         self.seq = max(0, int(next_seq) - 1) if next_seq else 0
+        # Guia concluido confirmado pelo Jonathas: o app encerra
+        # a sessao sozinho (2026-12-22). Depois disso nenhum
+        # comando vai para a sessao morta; e sucesso, nao erro.
+        self.guide_completed = False
+
+    def handle_guide_event(self, obj):
+        """Imprime o evento do guia e marca a conclusao."""
+        event = obj.get("event")
+        print("GUIA: %s (passo %s de %s)%s" % (
+            event, (obj.get("index") or 0) + 1,
+            obj.get("total"),
+            (" — " + obj["step"]) if obj.get("step") else ""))
+        if event == "completed":
+            self.guide_completed = True
+            print("Guia concluido: o Jonathas confirmou que deu "
+                  "certo e o app encerrou a sessao "
+                  "automaticamente, com devolutiva e caixa "
+                  "limpa para um novo pedido.")
+
+    def poll_event(self):
+        """Espera curta por evento assincrono (guia/fim) sem
+        comando pendente. Retorna 'completed', 'ended' ou None.
+        Usado pelo modo interativo para nao ficar bloqueado no
+        stdin enquanto o Jonathas segue o guia na tela."""
+        # Janela curta de recv: o contrato legado do recv_obj
+        # usa o timeout do connect (30 s); aqui 1 s basta para
+        # intercalar stdin e eventos.
+        self.conn._recv_timeout_s = 1.0
+        try:
+            obj = self.conn.recv_obj()
+        except PeerOfflineError:
+            raise
+        except Exception:
+            return None
+        if obj.get("cmd") == "assist_guide_event":
+            self.handle_guide_event(obj)
+            return "completed" if self.guide_completed else None
+        if obj.get("cmd") == "assist-ended":
+            if obj.get("reason") == "guide_completed":
+                if not self.guide_completed:
+                    self.guide_completed = True
+                    print("Guia concluido: o Jonathas confirmou "
+                          "que deu certo e o app encerrou a "
+                          "sessao automaticamente.")
+                return "completed"
+            return "ended"
+        return None
 
     def send_command(self, cmd, timeout_s=COMMAND_TIMEOUT_S):
         """Envia um comando de assistencia e espera a resposta do
@@ -552,12 +605,11 @@ class AssistSession:
                 # ate o deadline, sem retry cego do comando.
                 continue
             if obj.get("cmd") == "assist-ended":
+                if obj.get("reason") == "guide_completed":
+                    self.guide_completed = True
                 raise SessionEndedError("o telefone encerrou a sessao")
             if obj.get("cmd") == "assist_guide_event":
-                print("GUIA: %s (passo %s de %s)%s" % (
-                    obj.get("event"), (obj.get("index") or 0) + 1,
-                    obj.get("total"),
-                    (" — " + obj["step"]) if obj.get("step") else ""))
+                self.handle_guide_event(obj)
                 continue
             if obj.get("cmd") in ("muse-instructions", "device-info",
                                   "assist-start"):
@@ -701,11 +753,21 @@ def wait_for_assist_start(conn, timeout_s=ASSIST_START_TIMEOUT_S):
 
 def _run_one(session, cmd):
     """Executa um comando e imprime o resultado. Retorna o codigo de
-    saida (0 ok, 1 sessao encerrada/erro)."""
+    saida (0 ok, 1 sessao encerrada/erro). Guia concluido ja
+    encerrou a sessao no app: comando tardio (speak/done/end)
+    nao e enviado e conta como sucesso, sem duplicar."""
+    if session.guide_completed:
+        print("Guia ja concluido e sessao encerrada "
+              "automaticamente pelo app; nada mais a enviar.")
+        return 0
     try:
         resp = session.send_command(cmd)
         handle_response(resp)
     except SessionEndedError as exc:
+        if session.guide_completed:
+            print("Sessao encerrada apos o guia concluido: "
+                  "sucesso, caixa limpa para um novo pedido.")
+            return 0
         print("SESSAO ENCERRADA: %s" % exc)
         return 0 if cmd["cmd"] == "assist_end" else 1
     except (TimeoutError, PeerOfflineError) as exc:
@@ -734,15 +796,55 @@ def run_single(session, argv):
 
 
 def run_interactive(session):
+    """Um comando por linha, ouvindo eventos do guia entre
+    comandos: o Jonathas segue o guia na tela sem digitar nada
+    aqui, e o completed precisa fechar limpo sozinho — antes o
+    cliente ficava bloqueado no stdin e so descobria o fim ao
+    tentar speak/done numa sessao ja encerrada (erro feio)."""
     print("Modo interativo — um comando por linha. 'help' lista os "
           "comandos; 'quit' encerra a sessao e sai.")
-    for line in sys.stdin:
+    lines = queue.Queue()
+
+    def _reader():
+        try:
+            for line in sys.stdin:
+                lines.put(line)
+        except Exception:
+            pass
+        lines.put(None)  # EOF
+
+    threading.Thread(target=_reader, daemon=True).start()
+    while True:
+        try:
+            line = lines.get(timeout=0.2)
+        except queue.Empty:
+            # Sem comando: ouve evento assincrono do telefone.
+            try:
+                outcome = session.poll_event()
+            except PeerOfflineError as exc:
+                print("ERRO: %s" % exc)
+                return 1
+            if outcome == "completed":
+                return 0
+            if outcome == "ended":
+                print("SESSAO ENCERRADA pelo telefone.")
+                return 1
+            continue
+        if line is None:
+            # EOF no stdin: encerra a sessao antes de sair
+            # (se o guia ja concluiu, end() nao envia nada util
+            # e a falha e ignorada dentro dele).
+            if not session.guide_completed:
+                session.end()
+                print("Sessao encerrada.")
+            return 0
         line = line.strip()
         if not line:
             continue
         if line.lower() in ("quit", "exit", "sair"):
-            session.end()
-            print("Sessao encerrada.")
+            if not session.guide_completed:
+                session.end()
+                print("Sessao encerrada.")
             return 0
         if line.lower() in ("help", "ajuda", "?"):
             print(USAGE)
@@ -758,6 +860,8 @@ def run_interactive(session):
             print("ERRO: %s" % exc)
             continue
         rc = _run_one(session, cmd)
+        if session.guide_completed:
+            return 0
         if cmd["cmd"] == "assist_end":
             return 0
         if cmd["cmd"] == "assist_feedback" and \
@@ -766,10 +870,6 @@ def run_interactive(session):
             return 0
         if rc == 1:
             return 1
-    # EOF no stdin: encerra a sessao antes de sair.
-    session.end()
-    print("Sessao encerrada.")
-    return 0
 
 
 def main(argv):

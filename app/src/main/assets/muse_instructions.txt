@@ -1,4 +1,4 @@
-INSTRUÇÕES AO MUSE — Muse Bridge v13
+INSTRUÇÕES AO MUSE — Muse Bridge v14
 (Enviadas pelo app toda vez que o Muse conecta. Siga estas regras em
 todo pedido que envolva o celular do Jonathas.)
 
@@ -234,8 +234,13 @@ Jonathas — está ATIVA. Funciona assim:
      O app mostra cartão "Passo i de n" + anel no alvo; quem
      toca é o Jonathas, conforme a sua indicação.
   3. Acompanhe os eventos assist_guide_event (advanced/
-     completed/cancelled), devolutiva em cada passo, e só
-     encerre com done/failed quando concluir ou ele cancelar.
+     completed/cancelled), devolutiva em cada passo. Guia
+     CONCLUÍDO (ele confirmou "Já fiz" no último passo) encerra
+     a sessão automaticamente no app, com devolutiva de
+     conclusão, notificação e caixa limpa para um novo pedido
+     na hora: NÃO envie assist_feedback done nem fala depois
+     do completed. Se ele CANCELAR o guia, a sessão continua
+     aberta: ofereça outro caminho ou encerre com done/failed.
      NUNCA só jogue o passo a passo num texto e encerre.
   4. Sem acessibilidade (accessibility_enabled=false), você não
      lê a tela nem toca nela, mas ainda fala, devolutiva e guia
@@ -396,5 +401,7 @@ numa pasta que está olhando, faça assim:
 17. Não pôde fazer direto? Identifique o aparelho pelo
     device-info, abra a tela inicial se der e guie o caminho
     inteiro com assist_guide, indicando onde tocar a cada
-    passo, acompanhando até concluir ou ele cancelar. Nunca
-    só jogue o passo a passo em texto e encerre.
+    passo, acompanhando até concluir ou ele cancelar. Guia
+    concluído encerra a sessão automaticamente — não envie
+    done depois. Nunca só jogue o passo a passo em texto e
+    encerre.

@@ -345,6 +345,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Dispensa a confirmação breve do resultado (cartão +
+     *  chip "Sessão encerrada") quando o Jonathas já está indo
+     *  para o próximo pedido. Não toca no Histórico nem na
+     *  notificação do resultado. */
+    private fun dismissResultConfirmation() {
+        if (!assistJustEnded &&
+            getSharedPreferences("assist_state", MODE_PRIVATE)
+                .getString("last_summary", null).isNullOrBlank()
+        ) {
+            return
+        }
+        assistJustEnded = false
+        getSharedPreferences("assist_state", MODE_PRIVATE).edit()
+            .remove("last_summary")
+            .apply()
+        refreshAssistSection()
+    }
+
     private fun refreshAssistSection() {
         val serviceOn = isAssistServiceEnabled()
         val dot = findViewById<TextView>(R.id.assistServiceDot)
@@ -672,7 +690,7 @@ class MainActivity : AppCompatActivity() {
         // horário DURANTE a sessão. Ao encerrar, limpa tudo
         // (2026-12-22): histórico de sessão encerrada não fica
         // na aba Ajuda nem ressuscita de espelho antigo — só a
-        // confirmação breve do resultado, por 30 s. Relógio de
+        // confirmação breve do resultado, por 8 s. Relógio de
         // 15 min é só o limite.
         val timelineView = findViewById<TextView>(R.id.assistTimeline)
         val events = if (sessionRunning) {
@@ -701,7 +719,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         // Confirmação breve do resultado (2026-12-22): o cartão
-        // da última sessão aparece só por 30 s após o fim, para
+        // da última sessão aparece só por 8 s após o fim, para
         // quem está olhando; depois some e a aba volta limpa,
         // pronta para nova sessão. O resultado permanente é a
         // notificação + Histórico da aba Início.
@@ -1860,6 +1878,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<android.widget.ImageButton>(R.id.assistMicButton).setOnClickListener {
             onMicButtonTapped()
         }
+        // Nova sessão sem demora (2026-12-22): tocar na caixa de
+        // novo pedido dispensa a confirmação breve do resultado
+        // na hora — ela nunca bloqueia caixa/Iniciar, só some.
+        findViewById<android.widget.EditText>(R.id.assistGoalInput)
+            .setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) dismissResultConfirmation()
+            }
         // Iniciar ajuda: só começa com o toque físico aqui no celular,
         // com um objetivo escrito, e só se o serviço de acessibilidade
         // estiver ativo. AssistSession é da Frente A; se a assinatura

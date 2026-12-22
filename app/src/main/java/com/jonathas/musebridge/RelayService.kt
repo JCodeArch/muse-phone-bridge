@@ -1000,7 +1000,18 @@ class RelayService : Service() {
 
     /** Eventos do modo guiado → Muse + linha do tempo +
      *  notificação do passo (sem acessibilidade, a notificação
-     *  e a aba Ajuda são o guia; com ela, o cartão overlay). */
+     *  e a aba Ajuda são o guia; com ela, o cartão overlay).
+     *  Guia CONCLUÍDO encerra a sessão sozinho (pedido do
+     *  Jonathas, 2026-12-22, após o teste do modo desenvolvedor
+     *  passar: "encerrar a sessão automaticamente quando
+     *  finalizar o processo uma vez que eu confirmei que deu
+     *  certo"): devolutiva de conclusão + notificação + evento
+     *  ao Muse e, em seguida, end("guide_completed") — que
+     *  limpa timeline/caixa, tira a moldura e libera novo
+     *  pedido na hora, sem depender de feedback done do Muse
+     *  (se ele mandar depois, a sessão já acabou e o cliente
+     *  trata como sucesso). Cancelar o guia NÃO encerra: o
+     *  Muse pode oferecer outro caminho na mesma sessão. */
     private val guideListener = object : AssistGuideState.Listener {
         override fun onGuideEvent(event: String, index: Int, total: Int) {
             val current = AssistGuideState.current()
@@ -1026,6 +1037,18 @@ class RelayService : Service() {
             ) {
                 notifyFeedback("Guia do Muse", stepText)
             }
+            if (event == "completed") {
+                // Devolutiva de conclusão registrada ANTES do
+                // fim: entra no resumo breve da aba Ajuda.
+                val message = "Guia concluído: você confirmou " +
+                    "que deu certo. Sessão encerrada, caixa " +
+                    "limpa para um novo pedido."
+                AssistSession.recordFeedback("done", message)
+                ActivityLog.log(this@RelayService, "Muse concluiu: $message")
+                notifyFeedback("Muse concluiu", message)
+            }
+            // Evento antes do encerramento: o cliente vê
+            // completed e depois assist-ended, nessa ordem.
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "assist_guide_event")
                 put("event", event)
@@ -1033,6 +1056,9 @@ class RelayService : Service() {
                 put("total", total)
                 if (stepText.isNotEmpty()) put("step", stepText)
             })
+            if (event == "completed") {
+                AssistSession.end("guide_completed")
+            }
         }
     }
 
@@ -2434,7 +2460,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 13)
+                put("version", 14)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)

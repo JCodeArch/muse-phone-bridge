@@ -48,8 +48,10 @@ import javax.crypto.spec.SecretKeySpec
  *
  * Fim automático: expiração (15 min), idle (3 min sem comando
  * validado), tela bloqueada/apagada, serviço de acessibilidade
- * desativado, chave expirada, pareamento revogado, cooldown de 60 s
- * entre sessões. O estado vive em memória e tem um espelho em
+ * desativado, chave expirada, pareamento revogado, guia
+ * concluído e confirmado pelo usuário. Sem cooldown entre
+ * sessões (2026-12-22): encerrou, pode iniciar outra na hora.
+ * O estado vive em memória e tem um espelho em
  * SharedPreferences "assist_state" para a UI ler (active, session_id,
  * goal, started_at, expires_at, actions). O espelho é só um espelho:
  * depois que o processo morre ele pode ficar desatualizado; a UI deve
@@ -171,7 +173,7 @@ object AssistSession {
     /**
      * Inicia a sessão. SÓ pode ser chamado pela UI do app (toque
      * físico no aparelho) — nunca por comando de relay. Recusa se já
-     * houver sessão ativa, se estiver no cooldown, se o goal estiver
+     * houver sessão ativa, se o goal estiver
      * vazio, se a rede não permitir sessão (mesma regra dos uploads,
      * AssistPolicy.isSessionNetworkAllowed), se a chave expirou ou se
      * o serviço de acessibilidade não estiver ativo (sem ele a sessão
@@ -182,7 +184,12 @@ object AssistSession {
     private fun startLocked(context: Context, goal: String): StartResult {
         val now = System.currentTimeMillis()
         if (active) return StartResult.Failed("session_already_active")
-        if (now - lastEndAtMs < AssistPolicy.COOLDOWN_BETWEEN_SESSIONS_MS) {
+        // Sem espera entre sessões (cooldown zerado em
+        // AssistPolicy, 2026-12-22): a guarda só vale se um dia
+        // o cooldown voltar a ser positivo.
+        if (AssistPolicy.COOLDOWN_BETWEEN_SESSIONS_MS > 0 &&
+            now - lastEndAtMs < AssistPolicy.COOLDOWN_BETWEEN_SESSIONS_MS
+        ) {
             return StartResult.Failed("cooldown")
         }
         if (goal.isBlank()) return StartResult.Failed("empty_goal")
@@ -542,7 +549,7 @@ object AssistSession {
                 // Limpeza ao encerrar (2026-12-22): linha do
                 // tempo, devolutiva e objetivo não ficam na aba
                 // Ajuda depois do fim — só a confirmação breve
-                // (last_summary) por 30 s, via
+                // (last_summary) por 8 s, via
                 // AssistSessionCleanupPolicy. Apagar o espelho
                 // aqui é o que impede o histórico de ressuscitar
                 // com app em segundo plano/processo recriado.
@@ -572,6 +579,7 @@ object AssistSession {
         "pairing_revoked" -> "pareamento revogado"
         "key_expired" -> "chave expirada"
         "assist_service_disabled" -> "serviço de acessibilidade desligado"
+        "guide_completed" -> "concluída — você confirmou que deu certo"
         "muse_done" -> "concluída pelo Muse"
         "muse_failed" -> "o Muse não conseguiu concluir"
         "muse_end", "muse-ended" -> "encerrada pelo Muse"
