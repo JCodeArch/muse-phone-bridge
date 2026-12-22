@@ -104,7 +104,7 @@ check("app: RelayService injeta AssistSession.isActive no RelayClient",
 listener = SERVICE.split("private val assistListener", 1)[1].split("override fun onCreate", 1)[0]
 check("app: onSessionStarted dispara o sinal imediato",
       listener.count("signalAssistState()") >= 1
-      and listener.find("signalAssistState()") < listener.find('"assist-start"'))
+      and listener.find("signalAssistState()") < listener.find("sendAssistStart()"))
 check("app: onSessionEnded dispara o sinal imediato",
       listener.count("signalAssistState()") >= 2)
 # Sem conteúdo no caminho do sinal.

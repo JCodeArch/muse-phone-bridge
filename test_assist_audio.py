@@ -42,6 +42,7 @@ def read(name):
 
 
 MAIN = read("MainActivity.kt")
+POLICY_TRANSPARENCY = read("AssistTransparencyPolicy.kt")
 DIRECT = read("AssistDirectActions.kt")
 SESSION = read("AssistSession.kt")
 MANIFEST = (ROOT / "app/src/main/AndroidManifest.xml").read_text()
@@ -291,9 +292,9 @@ check("fluxo na tela: pedir aqui basta, sem repetir no chat",
 check("objetivo em destaque (caixa OBJETIVO 16sp bold)",
       'android:text="OBJETIVO"' in LAYOUT
       and "@drawable/bg_goal_box" in LAYOUT)
-check("contagem regressiva com barra (900 s) e relogio",
+check("limite da sessao com barra (900 s), relogio secundario (2026-12-21)",
       'android:max="900"' in LAYOUT and "@drawable/ic_clock" in LAYOUT
-      and "Tempo restante:" in MAIN)
+      and "Limite da sessão" in MAIN)
 check("estados honestos com sinais reais",
       "Muse atuando agora" in MAIN
       and "aguardando o Muse" in MAIN
@@ -301,9 +302,9 @@ check("estados honestos com sinais reais",
       and "Sessão encerrada" in MAIN
       and 'relayPrefs.getBoolean("working"' in MAIN
       and "AssistDirectActions.isSpeakingNow()" in MAIN)
-check("sem fingir 'aguardando seu toque' (sem sinal real)",
-      '"Aguardando seu toque' not in MAIN
-      and "aguardando o próximo passo dele" in MAIN)
+check("aguardando toque so com sinal real (needs_tap/timeline)",
+      "Aguardando seu toque" in POLICY_TRANSPARENCY
+      and "last_feedback" in MAIN)
 check("guia some quando servico ativo (compacto)",
       "R.id.assistGuideCard" in MAIN
       and "if (serviceOn) android.view.View.GONE" in MAIN)

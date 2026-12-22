@@ -100,7 +100,7 @@ check("titulos por status",
 
 # 2. Fiacao no RelayService: envelope validado, notificacao, fim
 check("assist_feedback conhecido (nao cai em unknown_action)",
-      '"assist_feedback", "assist_end"' in RELAY)
+      '"assist_feedback", "assist_ack", "assist_end"' in RELAY)
 branch = RELAY.split('if (action == "assist_feedback")', 1)[1] \
     .split("// 2. Tela desbloqueada", 1)[0]
 check("devolutiva depois do validate (sessao+HMAC+seq)",
@@ -186,8 +186,8 @@ check("cliente: terminal nao diz 'sessao continua'",
       "terminal_feedback" in CLIENT)
 
 # 5. Instrucoes v11 com as tres regras
-check("instrucoes v11 (arquivo e versao enviada)",
-      "Muse Bridge v11" in INSTR and 'put("version", 11)' in RELAY)
+check("instrucoes v12 (arquivo e versao enviada)",
+      "Muse Bridge v12" in INSTR and 'put("version", 12)' in RELAY)
 check("regra 1: devolutiva, nunca silencio",
       "NUNCA DEIXE O JONATHAS ESPERANDO EM SILÊNCIO" in INSTR)
 check("regra 2: impossivel = mensagem amigavel + needs_tap",

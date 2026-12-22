@@ -68,7 +68,7 @@ class RelayService : Service() {
             "assist_type", "assist_scroll", "assist_back",
             "assist_home", "assist_recents", "assist_notifications",
             "assist_quick_settings", "assist_lock", "assist_open",
-            "assist_feedback", "assist_end"
+            "assist_feedback", "assist_ack", "assist_end"
         )
         /** Verificação de expiração da chave: de quanto em quanto
          *  tempo o expiryChecker confere a validade. Um minuto é o
@@ -893,6 +893,74 @@ class RelayService : Service() {
      *  início, o assist-start é reenviado em sendMuseInstructions().
      *  O assist-ended do assist_end (comando) também passa por aqui:
      *  é a ÚNICA resposta daquele comando. */
+    // Transparência da sessão (2026-12-21): reenvio do
+    // assist-start até o Muse confirmar (ack/1º comando) e
+    // avisos de espera em 30 s/90 s, uma vez cada. Ticker de
+    // 2 s na main enquanto houver sessão sem confirmação;
+    // para sozinho no ack/fim. Sem Muse na sala/canal pronto
+    // não envia (o Worker descartaria o blob) — só avisa.
+    @Volatile private var lastAssistStartSentAtMs = 0L
+    @Volatile private var assistWarnedMask = 0
+    private val assistTransparencyTicker = object : Runnable {
+        override fun run() {
+            if (!AssistSession.isActive || AssistSession.isAcked) return
+            val now = System.currentTimeMillis()
+            val elapsed = now - AssistSession.sessionStartedAtMs
+            val level = AssistTransparencyPolicy.warningLevelDue(
+                sessionActive = true, acked = false,
+                elapsedMs = elapsed, warnedMask = assistWarnedMask
+            )
+            if (level > 0) {
+                assistWarnedMask = assistWarnedMask or
+                    if (level == 2) 2 else 1
+                AssistSession.recordWaitingWarning(level)
+                notifyFeedback(
+                    "Aguardando o Muse",
+                    AssistTransparencyPolicy.warningText(level)
+                )
+                ActivityLog.log(
+                    this@RelayService,
+                    "Sessão aguardando o Muse há ${elapsed / 1000}s " +
+                        "(aviso $level na tela e notificação)."
+                )
+            }
+            if (AssistTransparencyPolicy.shouldResendAssistStart(
+                    sessionActive = true, acked = false,
+                    museOnline = museOnline,
+                    channelReady = crypto.ready,
+                    lastSentAtMs = lastAssistStartSentAtMs,
+                    nowMs = now
+                )
+            ) {
+                sendAssistStart()
+            }
+            handler.postDelayed(this, 2_000L)
+        }
+    }
+
+    /** Envia (ou reenvia) o assist-start da sessão ativa pelo
+     *  canal cifrado e marca o instante para o intervalo de
+     *  reenvio. Objetivo só aqui dentro, nunca ao Worker. */
+    private fun sendAssistStart() {
+        val id = AssistSession.sessionId ?: return
+        val g = AssistSession.goal ?: return
+        val sent = sendBlobJson(org.json.JSONObject().apply {
+            put("cmd", "assist-start")
+            put("session_id", id)
+            put("goal", g)
+            put("expires_in_s", AssistSession.remainingMs() / 1000)
+            put("next_seq", AssistSession.nextSeq())
+        })
+        if (sent) {
+            lastAssistStartSentAtMs = System.currentTimeMillis()
+        }
+    }
+
+    private fun startAssistTransparencyTicker() {
+        handler.removeCallbacks(assistTransparencyTicker)
+        handler.postDelayed(assistTransparencyTicker, 2_000L)
+    }
+
     private val assistListener = object : AssistSession.Listener {
         override fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long) {
             // Sinal sem conteúdo primeiro (ping imediato com
@@ -904,13 +972,13 @@ class RelayService : Service() {
             // virar true, então o supplier lê o valor novo.
             relayClient?.signalAssistState()
             acquireScreenWakeLock()
-            sendBlobJson(org.json.JSONObject().apply {
-                put("cmd", "assist-start")
-                put("session_id", sessionId)
-                put("goal", goal)
-                put("expires_in_s", expiresInMs / 1000)
-                put("next_seq", AssistSession.nextSeq())
-            })
+            assistWarnedMask = 0
+            lastAssistStartSentAtMs = 0L
+            // Sem Muse na sala/canal pronto, sendBlobJson adia
+            // com registro (DEFERRED_RESEND) e o ticker reenvia
+            // quando der — até o Muse confirmar (ack).
+            sendAssistStart()
+            startAssistTransparencyTicker()
             setAssistNotification(true)
         }
 
@@ -918,6 +986,7 @@ class RelayService : Service() {
             // Mesmo sinal, agora false (`active` já é false quando
             // o listener é chamado): o registro de presença não
             // fica dizendo "sessão ativa" até o próximo ping.
+            handler.removeCallbacks(assistTransparencyTicker)
             relayClient?.signalAssistState()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "assist-ended")
@@ -1724,6 +1793,7 @@ class RelayService : Service() {
                     if (!wasOnline) {
                         ActivityLog.log(this, "Muse conectou.")
                         notifyConnection("O Muse conectou ao app.")
+                        AssistSession.recordMuseConnected()
                     }
                     // Troca de chaves E2E: o app manda sua chave pública
                     // (com HMAC que prova posse do token). As instruções
@@ -2324,7 +2394,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 11)
+                put("version", 12)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -2359,18 +2429,12 @@ class RelayService : Service() {
             // RESEND na fila de saída, P0-4: registrado, não
             // enfileirado); reenvia agora para o Muse conhecer a
             // sessão (session_id + goal) e poder assinar comandos.
+            if (AssistSession.isActive && !AssistSession.isAcked) {
+                AssistSession.recordMuseConnected()
+                sendAssistStart()
+                startAssistTransparencyTicker()
+            }
             if (AssistSession.isActive) {
-                val id = AssistSession.sessionId
-                val g = AssistSession.goal
-                if (id != null && g != null) {
-                    sendBlobJson(org.json.JSONObject().apply {
-                        put("cmd", "assist-start")
-                        put("session_id", id)
-                        put("goal", g)
-                        put("expires_in_s", AssistSession.remainingMs() / 1000)
-                        put("next_seq", AssistSession.nextSeq())
-                    })
-                }
                 // O serviço pode ter reiniciado no meio da sessão
                 // (ex.: Reconectar): o onDestroy liberou o WakeLock
                 // de tela e a sessão sobreviveu no singleton, então
@@ -3555,6 +3619,7 @@ class RelayService : Service() {
         "assist_type" -> "digitar na tela (assistência)"
         "assist_open" -> "abrir app/tela (assistência)"
         "assist_feedback" -> "devolutiva da sessão (assistência)"
+        "assist_ack" -> "confirmação de recebimento (assistência)"
         "assist_back", "assist_home", "assist_recents",
         "assist_notifications", "assist_quick_settings",
         "assist_lock", "assist_end" -> "ação de assistência"
@@ -3929,6 +3994,46 @@ class RelayService : Service() {
                 if (detail.isNotEmpty()) put("detail", detail)
                 put("next_seq", AssistSession.nextSeq())
             })
+        }
+        // 0. Ack de recebimento do assist-start (transparência
+        // 2026-12-21): envelope assinado, sem rate limit/ação —
+        // para o reenvio e começa o idle. Resposta confirma.
+        if (action == "assist_ack") {
+            when (val v = AssistSession.validateAck(cmd)) {
+                is AssistSession.Validation.Err -> {
+                    AssistAuditLog.log(
+                        this, sessionId, action, fgPackage,
+                        "", "error:${v.code}"
+                    )
+                    if (v.code == "bad_session_hmac" ||
+                        v.code == "replayed_seq"
+                    ) {
+                        audit("assist_${v.code}", action)
+                    }
+                    sendBlobJson(org.json.JSONObject().apply {
+                        put("cmd", action)
+                        put("error", v.code)
+                        if (v.detail.isNotEmpty()) put("detail", v.detail)
+                        put("next_seq", AssistSession.nextSeq())
+                    })
+                }
+                is AssistSession.Validation.Ok -> {
+                    handler.removeCallbacks(assistTransparencyTicker)
+                    AssistAuditLog.log(
+                        this, sessionId, action, fgPackage, "", "ok"
+                    )
+                    ActivityLog.log(
+                        this, "Muse confirmou que recebeu o pedido."
+                    )
+                    sendBlobJson(org.json.JSONObject().apply {
+                        put("cmd", action)
+                        put("session_id", sessionId)
+                        put("ok", true)
+                        put("next_seq", AssistSession.nextSeq())
+                    })
+                }
+            }
+            return
         }
         // 1. Sessão/HMAC/seq/rate limit.
         when (val v = AssistSession.validate(cmd)) {

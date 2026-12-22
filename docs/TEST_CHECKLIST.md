@@ -682,3 +682,32 @@ aparelho:
       ID igual ao anotado (vigias sem atualização). Rotacionar
       muda o ID; instalação limpa após rotacionar volta ao ID
       original (limite declarado). — ⏳
+
+## 18. Transparência da sessão em tempo real (2026-12-21)
+
+> Regra do Jonathas: saber se o pedido está sendo feito, o
+> que está sendo feito e quando, sem demora; se a conexão não
+> for rápida, saber também; quando dá certo e quando não.
+> Nunca só o relógio de 15 minutos.
+
+- [ ] **Espera visível:** iniciar sessão sem o Muse
+      conectado → pílula "Aguardando o Muse conectar… (Xs)"
+      contando, linha do tempo com "Pedido enviado" e horário,
+      PARAR visível; relógio aparece só como "Limite da
+      sessão". — ⏳
+- [ ] **Aviso 30 s:** sem conectar em 30 s → texto na tela +
+      notificação "Aguardando o Muse" (aguardar ou cancelar),
+      uma vez só. — ⏳
+- [ ] **Aviso 90 s:** sem conectar em 90 s → escalada na tela
+      + notificação, uma vez só, sem spam depois. — ⏳
+- [ ] **Conexão tardia (>3 min):** Muse conecta depois de
+      3 min de espera → sessão ainda viva, recebe o objetivo
+      (reenvio do assist-start), linha do tempo mostra
+      "Muse conectou" e "Muse recebeu seu pedido" com
+      horários. — ⏳
+- [ ] **Trabalhando:** devolutivas info/needs_tap e ações
+      entram na linha do tempo com horário; done/failed
+      fecham com notificação, moldura some, caixa limpa e a
+      linha do tempo fica na última sessão. — ⏳
+- [ ] **Cancelar na espera:** Parar agora durante a espera
+      encerra na hora, sem aviso posterior. — ⏳

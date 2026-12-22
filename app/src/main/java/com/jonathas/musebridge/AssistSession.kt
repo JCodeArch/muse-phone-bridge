@@ -97,6 +97,16 @@ object AssistSession {
     /** Última ação executada (para o rate limit de 1 ação/2 s). */
     private var lastActionExecutedAtMs = 0L
     private var lastEndAtMs = 0L
+    /** Quando o Muse confirmou recebimento do assist-start
+     *  (ack assinado ou primeiro comando validado); 0 = ainda
+     *  aguardando. O idle de 3 min só começa daqui (transparência
+     *  2026-12-21: antes ele matava a sessão enquanto o usuário
+     *  esperava o Muse conectar, vendo só o relógio). */
+    private var ackedAtMs = 0L
+    /** Linha do tempo da sessão (fatos com horário), espelhada
+     *  em prefs para a aba Ajuda mostrar em tempo real e depois
+     *  do fim. Textos genéricos: nunca conteúdo de tela. */
+    private val timeline = mutableListOf<Pair<Long, String>>()
     private var screenOffReceiver: BroadcastReceiver? = null
 
     private val expiryRunnable = Runnable { end("expired") }
@@ -129,6 +139,20 @@ object AssistSession {
      *  recusado porque o lastSeq já passou dele. */
     @Synchronized
     fun nextSeq(): Long = lastSeq + 1
+
+    val sessionStartedAtMs: Long
+        @Synchronized get() = if (active) startedAtMs else 0L
+
+    val sessionAckedAtMs: Long
+        @Synchronized get() = ackedAtMs
+
+    val isAcked: Boolean
+        @Synchronized get() = active && ackedAtMs > 0L
+
+    /** Cópia da linha do tempo (horário, texto), mais antiga
+     *  primeiro. Vale também depois do fim (última sessão). */
+    @Synchronized
+    fun timelineEvents(): List<Pair<Long, String>> = timeline.toList()
 
     @Synchronized
     fun remainingMs(): Long =
@@ -173,6 +197,8 @@ object AssistSession {
         expiresAtMs = now + AssistPolicy.SESSION_MAX_MS
         lastSeq = 0L
         actionCount = 0
+        ackedAtMs = 0L
+        timeline.clear()
         lastActionAtMs = now
         lastActionExecutedAtMs = 0L
         active = true
@@ -188,7 +214,11 @@ object AssistSession {
             .apply()
         registerScreenOffReceiver(appCtx)
         mainHandler.postDelayed(expiryRunnable, AssistPolicy.SESSION_MAX_MS)
-        mainHandler.postDelayed(idleRunnable, AssistPolicy.IDLE_TIMEOUT_MS)
+        // Idle NÃO começa aqui: ele mede silêncio DEPOIS que o
+        // Muse assumiu (ack/primeiro comando). Antes disso a
+        // espera é limitada pela expiração de 15 min e avisada
+        // em 30 s/90 s (AssistTransparencyPolicy).
+        addTimelineEventLocked(now, "Pedido enviado — aguardando o Muse")
         writeMirror(appCtx)
         return StartResult.Started(sessionIdHex, AssistPolicy.SESSION_MAX_MS)
     }
@@ -225,7 +255,9 @@ object AssistSession {
             end("expired")
             return Validation.Err("session_not_active", "expired")
         }
-        if (now - lastActionAtMs >= AssistPolicy.IDLE_TIMEOUT_MS) {
+        if (ackedAtMs > 0L &&
+            now - lastActionAtMs >= AssistPolicy.IDLE_TIMEOUT_MS
+        ) {
             end("idle")
             return Validation.Err("session_not_active", "idle")
         }
@@ -253,6 +285,16 @@ object AssistSession {
         actionCount++
         lastActionAtMs = now
         lastActionExecutedAtMs = now
+        // Primeiro comando validado também confirma recebimento
+        // do assist-start (cliente antigo sem ack): para o
+        // reenvio, começa o idle e entra na linha do tempo.
+        markAckedLocked(now)
+        val action = cmd.optString("cmd", "")
+        if (action != "assist_feedback" && action != "assist_end") {
+            addTimelineEventLocked(
+                now, AssistTransparencyPolicy.actionEventText(action)
+            )
+        }
         mainHandler.removeCallbacks(idleRunnable)
         mainHandler.postDelayed(idleRunnable, AssistPolicy.IDLE_TIMEOUT_MS)
         appContext?.let { writeMirror(it) }
@@ -269,6 +311,10 @@ object AssistSession {
     @Synchronized
     fun recordFeedback(status: String, message: String) {
         if (!active) return
+        addTimelineEventLocked(
+            System.currentTimeMillis(),
+            "${AssistFeedbackPolicy.titleFor(status)}: $message"
+        )
         appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             ?.edit()
             ?.putString("last_feedback_status", status)
@@ -276,6 +322,95 @@ object AssistSession {
             ?.putLong("last_feedback_at", System.currentTimeMillis())
             ?.putString("last_feedback_session", sessionIdHex)
             ?.apply()
+    }
+
+    /**
+     * Confirmação de recebimento do assist-start (assist_ack,
+     * envelope assinado igual aos comandos): HMAC antes do seq,
+     * seq monotônico, mas SEM rate limit nem contagem de ação —
+     * ack não é ação na tela e não pode bloquear a devolutiva
+     * info que vem logo depois. Marca acked (para o reenvio do
+     * assist-start), começa o idle e registra na linha do tempo.
+     */
+    @Synchronized
+    fun validateAck(cmd: JSONObject): Validation {
+        val now = System.currentTimeMillis()
+        if (!active) return Validation.Err("session_not_active")
+        if (now >= expiresAtMs) {
+            end("expired")
+            return Validation.Err("session_not_active", "expired")
+        }
+        if (cmd.optString("session_id", "") != sessionIdHex) {
+            return Validation.Err("session_not_active", "wrong_session")
+        }
+        val seq = cmd.optLong("seq", -1)
+        val hmacB64 = cmd.optString("hmac", "")
+        if (seq < 0 || hmacB64.isEmpty()) {
+            return Validation.Err("bad_session_hmac", "missing_seq_or_hmac")
+        }
+        if (!verifySessionHmac(cmd, seq, hmacB64)) {
+            return Validation.Err("bad_session_hmac")
+        }
+        if (seq <= lastSeq) return Validation.Err("replayed_seq")
+        lastSeq = seq
+        lastActionAtMs = now
+        markAckedLocked(now)
+        mainHandler.removeCallbacks(idleRunnable)
+        mainHandler.postDelayed(idleRunnable, AssistPolicy.IDLE_TIMEOUT_MS)
+        appContext?.let { writeMirror(it) }
+        return Validation.Ok
+    }
+
+    /** Muse entrou na sala / canal pronto durante a espera:
+     *  fato na linha do tempo (uma vez, antes do ack). */
+    @Synchronized
+    fun recordMuseConnected() {
+        if (!active || ackedAtMs > 0L) return
+        val text = "Muse conectou — enviando seu pedido"
+        if (timeline.lastOrNull()?.second == text) return
+        addTimelineEventLocked(System.currentTimeMillis(), text)
+        appContext?.let { writeMirror(it) }
+    }
+
+    /** Aviso de espera (30 s/90 s) na linha do tempo. */
+    @Synchronized
+    fun recordWaitingWarning(level: Int) {
+        if (!active || ackedAtMs > 0L) return
+        addTimelineEventLocked(
+            System.currentTimeMillis(),
+            AssistTransparencyPolicy.warningText(level)
+        )
+        appContext?.let { writeMirror(it) }
+    }
+
+    /** Marca a confirmação uma vez só (ack ou 1º comando). */
+    private fun markAckedLocked(now: Long) {
+        if (ackedAtMs > 0L) return
+        ackedAtMs = now
+        addTimelineEventLocked(now, "Muse recebeu seu pedido")
+    }
+
+    /** Acrescenta fato à linha do tempo (teto, espelho em
+     *  prefs). Chamado sempre com o lock. */
+    private fun addTimelineEventLocked(atMs: Long, text: String) {
+        timeline.add(atMs to text)
+        while (timeline.size >
+            AssistTransparencyPolicy.MAX_TIMELINE_EVENTS
+        ) {
+            timeline.removeAt(0)
+        }
+        appContext?.let { writeTimelineMirror(it) }
+    }
+
+    private fun writeTimelineMirror(ctx: Context) {
+        val arr = JSONArray()
+        for ((at, text) in timeline) {
+            arr.put(JSONObject().put("at", at).put("text", text))
+        }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("timeline_json", arr.toString())
+            .putLong("acked_at", ackedAtMs)
+            .apply()
     }
 
     /** Encerra a sessão (idempotente): limpa o estado, zera a chave,
@@ -302,6 +437,9 @@ object AssistSession {
         val finishedGoal = goalText
         val finishedActions = actionCount
         val finishedAt = System.currentTimeMillis()
+        addTimelineEventLocked(
+            finishedAt, "Sessão encerrada (${reasonLabel(reason)})"
+        )
         sessionKey.fill(0)
         sessionKey = ByteArray(0)
         sessionIdHex = ""
@@ -419,6 +557,7 @@ object AssistSession {
             .putLong("started_at", startedAtMs)
             .putLong("expires_at", expiresAtMs)
             .putInt("actions", actionCount)
+            .putLong("acked_at", ackedAtMs)
             .apply()
     }
 

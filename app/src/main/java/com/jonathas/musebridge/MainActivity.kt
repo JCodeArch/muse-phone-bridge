@@ -406,14 +406,15 @@ class MainActivity : AppCompatActivity() {
                 detail.text = "O Muse está falando no celular para " +
                     "orientar você. A sessão continua ativa."
             }
-            sessionRunning && relayStatus == "connected" -> {
+            sessionRunning && relayStatus == "connected" &&
+                AssistSession.isAcked -> {
                 setAssistChip(
-                    "Sessão ativa — Muse conectado",
+                    "Muse conectado e trabalhando",
                     R.drawable.bg_pill_green, "#1E7A38"
                 )
-                detail.text = "O Muse recebeu o objetivo e está na " +
-                    "sessão. Entre um passo e outro, esta tela mostra " +
-                    "aguardando o próximo passo dele."
+                detail.text = "O Muse confirmou que recebeu seu " +
+                    "pedido e está na sessão. A linha do tempo " +
+                    "abaixo mostra cada passo com horário."
             }
             sessionRunning && relayStatus == "disconnected" -> {
                 setAssistChip(
@@ -424,14 +425,39 @@ class MainActivity : AppCompatActivity() {
                     "continua aberta até o tempo acabar ou você tocar " +
                     "em Parar agora; sem conexão, ele não atua."
             }
-            sessionRunning -> {
+            sessionRunning && !AssistSession.isAcked -> {
+                val elapsedMs = System.currentTimeMillis() -
+                    AssistSession.sessionStartedAtMs
                 setAssistChip(
-                    "Sessão ativa — aguardando o Muse",
+                    AssistTransparencyPolicy.headline(
+                        AssistTransparencyPolicy.Phase.WAITING_MUSE,
+                        elapsedMs
+                    ),
                     R.drawable.bg_pill_amber, "#8A6100"
                 )
-                detail.text = "A sessão está aberta e o Muse foi " +
-                    "avisado do objetivo. Aguardando ele conectar " +
-                    "para começar a agir."
+                detail.text = if (elapsedMs >=
+                    AssistTransparencyPolicy.WARN1_MS
+                ) {
+                    AssistTransparencyPolicy.warningText(
+                        if (elapsedMs >=
+                            AssistTransparencyPolicy.WARN2_MS
+                        ) 2 else 1
+                    )
+                } else {
+                    "Seu pedido foi registrado e o Muse está " +
+                        "sendo avisado. Assim que ele conectar e " +
+                        "confirmar, esta tela mostra na hora — " +
+                        "você não precisa ficar olhando o relógio."
+                }
+            }
+            sessionRunning -> {
+                setAssistChip(
+                    "Muse conectado e trabalhando",
+                    R.drawable.bg_pill_green, "#1E7A38"
+                )
+                detail.text = "O Muse confirmou que recebeu seu " +
+                    "pedido. A linha do tempo abaixo mostra cada " +
+                    "passo com horário."
             }
             !serviceOn -> {
                 setAssistChip(
@@ -590,7 +616,7 @@ class MainActivity : AppCompatActivity() {
             val minutes = totalSeconds / 60
             val seconds = totalSeconds % 60
             findViewById<TextView>(R.id.assistRemainingText).text =
-                "Tempo restante: %d:%02d".format(minutes, seconds)
+                "Limite da sessão: %d:%02d restantes".format(minutes, seconds)
             countdownBar.progress = totalSeconds.coerceIn(0, 900)
             countdownBar.progressTintList =
                 android.content.res.ColorStateList.valueOf(
@@ -601,6 +627,41 @@ class MainActivity : AppCompatActivity() {
             val goal = AssistSession.goal
             findViewById<TextView>(R.id.assistSessionGoal).text =
                 if (goal.isNullOrBlank()) "(objetivo não declarado)" else goal
+        }
+
+        // Linha do tempo (transparência 2026-12-21): fatos com
+        // horário durante a sessão e na última sessão encerrada.
+        // Fonte: memória do AssistSession; espelho em prefs cobre
+        // processo recriado. Relógio de 15 min é só o limite.
+        val timelineView = findViewById<TextView>(R.id.assistTimeline)
+        val events = AssistSession.timelineEvents().ifEmpty {
+            val raw = getSharedPreferences("assist_state", MODE_PRIVATE)
+                .getString("timeline_json", null)
+            val list = mutableListOf<Pair<Long, String>>()
+            if (!raw.isNullOrBlank()) {
+                try {
+                    val arr = org.json.JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        list.add(
+                            o.optLong("at") to o.optString("text")
+                        )
+                    }
+                } catch (_: Exception) { /* espelho ilegível: some */ }
+            }
+            list
+        }
+        if (events.isEmpty()) {
+            timelineView.visibility = android.view.View.GONE
+        } else {
+            val fmt = java.text.SimpleDateFormat(
+                "HH:mm:ss", java.util.Locale("pt", "BR")
+            )
+            timelineView.text = "O que está acontecendo:\n" +
+                events.joinToString("\n") { (at, text) ->
+                    "• ${fmt.format(java.util.Date(at))} — $text"
+                }
+            timelineView.visibility = android.view.View.VISIBLE
         }
         setAssistMascotActive(
             (sessionRunning && (museWorking || museSpeaking)) ||

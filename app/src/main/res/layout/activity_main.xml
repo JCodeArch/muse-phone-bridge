@@ -1005,6 +1005,20 @@
                     android:progressTint="#7E57C2"
                     android:visibility="gone" />
 
+                <!-- Linha do tempo da sessao (transparencia
+                     2026-12-21): cada fato com horario, em tempo
+                     real; o relogio de 15 min e secundario. -->
+                <TextView
+                    android:id="@+id/assistTimeline"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_goal_box"
+                    android:padding="12dp"
+                    android:textColor="#2D2338"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
                 <!-- So aparece com sinal real do motor TTS. -->
                 <LinearLayout
                     android:id="@+id/assistSpeakingRow"

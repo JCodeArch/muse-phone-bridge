@@ -2,6 +2,26 @@
 
 All notable changes to Muse Phone Bridge.
 
+## [Unreleased] — Transparência da sessão em tempo real (2026-12-21)
+
+> Regra do Jonathas após solicitar 2x e ficar só vendo o
+> relógio de 15 minutos: saber se o pedido está sendo feito,
+> o que e quando, sem demora; conexão lenta também é
+> informada; sucesso e falha idem. Causa raiz do assist-start
+> perdido: o idle de 3 min começava no Iniciar, antes de o
+> Muse conectar/confirmar, e o reenvio só acontecia na
+> conclusão do canal — a sessão morria por idle durante a
+> espera. Correção: reenvio do assist-start a cada 10 s até
+> ack assinado (`assist_ack`, sem rate limit/ação) ou 1º
+> comando validado; idle só depois da confirmação; avisos de
+> espera em 30 s/90 s (tela + notificação, uma vez cada);
+> aba Ajuda com fase + decorrido e linha do tempo com
+> horário de cada fato (pedido, conectou, recebeu,
+> devolutivas, ações genéricas, fim), relógio como limite
+> secundário, PARAR sempre visível. Cliente envia o ack
+> automaticamente. Instruções v12. Regressão:
+> `test_assist_transparency.py` (43).
+
 ## [Unreleased] — Devolutiva da sessão + watch_id estável (2026-12-20)
 
 > Regras do Jonathas após pedir "desligar meus dados móveis" e
