@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Botao de microfone da aba Ajuda: oval roxo; o icone vai no
+     src do ImageButton (centrado pelo scaleType), nunca como
+     drawable composto de Button — o MaterialButton deslocava o
+     icone para a direita (defeito visto em 2026-12-22). Ouvindo,
+     o backgroundTintList troca para vermelho no codigo. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#7E57C2" />
+</shape>

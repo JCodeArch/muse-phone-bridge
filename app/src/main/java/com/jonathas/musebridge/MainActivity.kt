@@ -387,6 +387,18 @@ class MainActivity : AppCompatActivity() {
             card.animate().alpha(1f).setDuration(600).start()
         }
         if (sessionRunning) assistJustEnded = false
+        // A confirmação breve também expira (2026-12-22): passado
+        // o RESULT_VISIBLE_MS, chip e detalhe voltam ao estado
+        // limpo "Pronto", sem histórico da sessão encerrada.
+        if (assistJustEnded && !AssistSessionCleanupPolicy.showResult(
+                System.currentTimeMillis(),
+                getSharedPreferences("assist_state", MODE_PRIVATE)
+                    .getLong("last_end_at", 0L),
+                sessionRunning
+            )
+        ) {
+            assistJustEnded = false
+        }
         assistWasRunning = sessionRunning
 
         val detail = findViewById<TextView>(R.id.assistStateDetail)
@@ -473,9 +485,10 @@ class MainActivity : AppCompatActivity() {
                     "Sessão encerrada", R.drawable.bg_pill_purple, "#7E57C2"
                 )
                 detail.text = "A ajuda terminou e o Muse não está " +
-                    "mais no controle. O resumo ficou no cartão " +
-                    "abaixo. Para outra ajuda, declare um novo " +
-                    "objetivo e toque em Iniciar."
+                    "mais no controle. O resultado está no cartão " +
+                    "abaixo por alguns segundos e na notificação. " +
+                    "Para outra ajuda, declare um novo objetivo e " +
+                    "toque em Iniciar."
             }
             relayStatus == "connected" -> {
                 setAssistChip(
@@ -591,7 +604,7 @@ class MainActivity : AppCompatActivity() {
         if (goalInput.hint?.toString() != goalHint) {
             goalInput.hint = goalHint
         }
-        val micButton = findViewById<Button>(R.id.assistMicButton)
+        val micButton = findViewById<android.widget.ImageButton>(R.id.assistMicButton)
         micButton.isEnabled = goalInputState.micEnabled
         if (!dictationListening) {
             micButton.alpha = if (goalInputState.micEnabled) 1f else 0.45f
@@ -656,28 +669,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Linha do tempo (transparência 2026-12-21): fatos com
-        // horário durante a sessão e na última sessão encerrada.
-        // Fonte: memória do AssistSession; espelho em prefs cobre
-        // processo recriado. Relógio de 15 min é só o limite.
+        // horário DURANTE a sessão. Ao encerrar, limpa tudo
+        // (2026-12-22): histórico de sessão encerrada não fica
+        // na aba Ajuda nem ressuscita de espelho antigo — só a
+        // confirmação breve do resultado, por 30 s. Relógio de
+        // 15 min é só o limite.
         val timelineView = findViewById<TextView>(R.id.assistTimeline)
-        val events = AssistSession.timelineEvents().ifEmpty {
-            val raw = getSharedPreferences("assist_state", MODE_PRIVATE)
-                .getString("timeline_json", null)
-            val list = mutableListOf<Pair<Long, String>>()
-            if (!raw.isNullOrBlank()) {
-                try {
-                    val arr = org.json.JSONArray(raw)
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        list.add(
-                            o.optLong("at") to o.optString("text")
-                        )
-                    }
-                } catch (_: Exception) { /* espelho ilegível: some */ }
-            }
-            list
+        val events = if (sessionRunning) {
+            AssistSession.timelineEvents()
+        } else {
+            emptyList()
         }
-        if (events.isEmpty()) {
+        if (!AssistSessionCleanupPolicy.showTimeline(
+                sessionRunning, events.size
+            )
+        ) {
             timelineView.visibility = android.view.View.GONE
         } else {
             val fmt = java.text.SimpleDateFormat(
@@ -694,11 +700,26 @@ class MainActivity : AppCompatActivity() {
                 dictationListening
         )
 
+        // Confirmação breve do resultado (2026-12-22): o cartão
+        // da última sessão aparece só por 30 s após o fim, para
+        // quem está olhando; depois some e a aba volta limpa,
+        // pronta para nova sessão. O resultado permanente é a
+        // notificação + Histórico da aba Início.
         val prefs = getSharedPreferences("assist_state", MODE_PRIVATE)
         val summary = prefs.getString("last_summary", null)
-        findViewById<TextView>(R.id.assistLastSummary).text =
-            if (summary.isNullOrBlank()) "Nenhuma sessão de ajuda ainda."
-            else summary
+        val showResult = !summary.isNullOrBlank() &&
+            AssistSessionCleanupPolicy.showResult(
+                System.currentTimeMillis(),
+                prefs.getLong("last_end_at", 0L),
+                sessionRunning
+            )
+        findViewById<android.view.View>(R.id.assistLastSessionCard)
+            .visibility =
+            if (showResult) android.view.View.VISIBLE
+            else android.view.View.GONE
+        if (showResult) {
+            findViewById<TextView>(R.id.assistLastSummary).text = summary
+        }
     }
 
     // ------------------------------------------------------------------
@@ -748,13 +769,16 @@ class MainActivity : AppCompatActivity() {
      *  está aberto. O nome acessível continua dito por extenso. */
     private fun setMicButtonListening(listening: Boolean) {
         dictationListening = listening
-        val button = findViewById<Button>(R.id.assistMicButton)
-        button.text = ""
-        button.setCompoundDrawablesWithIntrinsicBounds(
-            if (listening) R.drawable.ic_stop else R.drawable.ic_mic,
-            0, 0, 0
+        val button = findViewById<android.widget.ImageButton>(
+            R.id.assistMicButton
         )
-        button.compoundDrawableTintList =
+        // Ícone no src do ImageButton (centrado pelo scaleType),
+        // nunca drawable composto: o MaterialButton deslocava o
+        // ícone para a direita (defeito de 2026-12-22).
+        button.setImageResource(
+            if (listening) R.drawable.ic_stop else R.drawable.ic_mic
+        )
+        button.imageTintList =
             android.content.res.ColorStateList.valueOf(
                 android.graphics.Color.WHITE
             )
@@ -1833,7 +1857,7 @@ class MainActivity : AppCompatActivity() {
         }
         // Ditado do objetivo: o toque aqui é o único gatilho do
         // microfone (e do pedido de permissão) em todo o app.
-        findViewById<Button>(R.id.assistMicButton).setOnClickListener {
+        findViewById<android.widget.ImageButton>(R.id.assistMicButton).setOnClickListener {
             onMicButtonTapped()
         }
         // Iniciar ajuda: só começa com o toque físico aqui no celular,

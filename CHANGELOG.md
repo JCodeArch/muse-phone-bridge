@@ -1,5 +1,18 @@
 # Changelog
 
+## Não lançado — limpeza ao encerrar + microfone centralizado
+
+- Aba Ajuda limpa ao fim da sessão (pedido 2026-12-22): linha
+  do tempo, devolutiva e objetivo apagados (memória + espelho)
+  em qualquer encerramento; só confirmação breve do resultado
+  por 30 s para quem está olhando, depois tela limpa pronta
+  para nova sessão. Histórico da aba Início e auditoria
+  intactos. AssistSessionCleanupPolicy nova.
+- Microfone centralizado: ícone era drawable composto de
+  MaterialButton (deslocava para a direita); agora ImageButton
+  com src + scaleType center + fundo oval próprio, centrado
+  nos estados normal e ouvindo.
+
 ## Não lançado — modo guiado, moldura só conectado, fim do action_blocked falso
 
 - Causa raiz do action_blocked de 2026-12-21: rate limit de

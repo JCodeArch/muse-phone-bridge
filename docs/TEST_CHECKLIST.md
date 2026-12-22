@@ -744,3 +744,20 @@ aparelho:
 - [ ] **Aparelho identificado:** device-info traz modelo/
       fabricante/Android/acessibilidade e o caminho guiado
       segue os menus reais do HyperOS deste aparelho. — ⏳
+
+## 20. Limpeza ao encerrar + microfone centralizado (2026-12-22)
+
+> Pedido do Jonathas: terminou de resolver, limpa tudo para a
+> nova sessão — sem histórico da sessão anterior na aba Ajuda;
+> e o ícone do microfone estava descentralizado para a direita.
+
+- [ ] **Limpeza no fim:** encerrar sessão (concluída, falha,
+      Parar, expirada) → linha do tempo, objetivo e devolutiva
+      somem; só confirmação breve do resultado por ~30 s, depois
+      aba limpa (caixa vazia habilitada, chip "Pronto"). — ⏳
+- [ ] **Sem ressurreição:** fechar e reabrir o app no dia
+      seguinte → nenhum histórico da sessão anterior na Ajuda;
+      Histórico da aba Início intacto. — ⏳
+- [ ] **Microfone centrado:** ícone exatamente no centro do
+      botão roxo; ouvindo, ícone parar centrado no botão
+      vermelho pulsante; alinhado com a caixa de pedido. — ⏳

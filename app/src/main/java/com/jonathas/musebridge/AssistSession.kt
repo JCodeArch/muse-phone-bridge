@@ -226,6 +226,10 @@ object AssistSession {
             .remove("last_feedback_at")
             .remove("last_feedback_session")
             .remove("goal_box_clear_pending")
+            // Nova sessão começa limpa (2026-12-22): confirmação
+            // breve e espelho da sessão anterior somem no start.
+            .remove("last_summary")
+            .remove("timeline_json")
             .apply()
         registerScreenOffReceiver(appCtx)
         mainHandler.postDelayed(expiryRunnable, AssistPolicy.SESSION_MAX_MS)
@@ -500,6 +504,13 @@ object AssistSession {
         addTimelineEventLocked(
             finishedAt, "Sessão encerrada (${reasonLabel(reason)})"
         )
+        // A linha do tempo morre com a sessão (2026-12-22): o
+        // evento de encerramento acima só existia para o espelho
+        // antigo; a confirmação breve é o last_summary. Limpar
+        // a memória aqui + remover o espelho abaixo garante que
+        // nenhum caminho (UI observando ou não) mostre o
+        // histórico depois do fim.
+        timeline.clear()
         sessionKey.fill(0)
         sessionKey = ByteArray(0)
         sessionIdHex = ""
@@ -528,6 +539,19 @@ object AssistSession {
                 .putBoolean("active", false)
                 .putLong("last_end_at", lastEndAtMs)
                 .putString("last_summary", summary)
+                // Limpeza ao encerrar (2026-12-22): linha do
+                // tempo, devolutiva e objetivo não ficam na aba
+                // Ajuda depois do fim — só a confirmação breve
+                // (last_summary) por 30 s, via
+                // AssistSessionCleanupPolicy. Apagar o espelho
+                // aqui é o que impede o histórico de ressuscitar
+                // com app em segundo plano/processo recriado.
+                .remove("timeline_json")
+                .remove("acked_at")
+                .remove("last_feedback_status")
+                .remove("last_feedback_message")
+                .remove("last_feedback_at")
+                .remove("last_feedback_session")
                 // "O app tem que receber uma notificação e limpar
                 // o caixa de pedido" (2026-12-20): a limpeza não
                 // pode depender de a aba Ajuda ter OBSERVADO a

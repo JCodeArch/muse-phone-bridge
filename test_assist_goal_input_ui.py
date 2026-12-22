@@ -97,10 +97,13 @@ check("PARAR continua visivel durante a sessao",
       and "if (sessionRunning) android.view.View.VISIBLE" in MAIN)
 
 # 4. Microfone so icone
-mic_block = LAYOUT.split("@+id/assistMicButton", 1)[1].split("/>", 1)[0]
-check("layout: botao sem texto, icone de microfone",
-      'android:text=""' in mic_block
-      and "@drawable/ic_mic" in mic_block
+mic_block = LAYOUT.split("@+id/assistMicButton", 1)[0][-200:] + \
+    LAYOUT.split("@+id/assistMicButton", 1)[1].split("/>", 1)[0]
+check("layout: ImageButton sem texto, icone centrado no src",
+      "<ImageButton" in mic_block
+      and 'android:src="@drawable/ic_mic"' in mic_block
+      and 'android:scaleType="center"' in mic_block
+      and "android:text" not in mic_block
       and "Falar" not in mic_block)
 check("layout: alvo de toque 56x52dp e nome acessivel",
       'android:layout_width="56dp"' in mic_block
@@ -109,7 +112,8 @@ check("layout: alvo de toque 56x52dp e nome acessivel",
       in mic_block)
 check("codigo: sem texto Falar/Ouvindo no botao",
       '"Falar"' not in MAIN and "Ouvindo... parar" not in MAIN
-      and 'button.text = ""' in MAIN)
+      and "setImageResource" in MAIN
+      and "setCompoundDrawables" not in MAIN)
 check("ouvindo: icone vira parar, vermelho, descricao dita",
       "R.drawable.ic_stop" in MAIN and "R.drawable.ic_mic" in MAIN
       and "Ouvindo. Toque para parar de ditar" in MAIN

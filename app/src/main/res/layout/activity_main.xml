@@ -908,23 +908,22 @@
                          So icone (pedido de 2026-12-19), alvo de
                          toque 56x52dp, nome acessivel por extenso;
                          durante a sessao fica desabilitado. -->
-                    <Button
+                    <!-- ImageButton, nao Button com drawable composto:
+                         o MaterialButton deslocava o icone para a
+                         direita (2026-12-22). Com src + scaleType
+                         center + padding zero, o icone fica
+                         exatamente no centro, nos dois estados. -->
+                    <ImageButton
                         android:id="@+id/assistMicButton"
                         android:layout_width="56dp"
                         android:layout_height="52dp"
                         android:layout_marginStart="8dp"
+                        android:background="@drawable/bg_mic_button"
                         android:contentDescription="Ditar o objetivo por voz"
-                        android:drawableStart="@drawable/ic_mic"
-                        android:drawablePadding="0dp"
-                        android:drawableTint="#FFFFFF"
-                        android:gravity="center"
-                        android:minWidth="56dp"
-                        android:minHeight="52dp"
-                        android:paddingStart="0dp"
-                        android:paddingEnd="0dp"
-                        android:text=""
-                        android:textColor="#FFFFFF"
-                        app:backgroundTint="#7E57C2" />
+                        android:padding="0dp"
+                        android:scaleType="center"
+                        android:src="@drawable/ic_mic"
+                        android:tint="#FFFFFF" />
                 </LinearLayout>
 
                 <TextView
