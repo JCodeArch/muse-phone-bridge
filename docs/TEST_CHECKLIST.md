@@ -808,3 +808,20 @@ aparelho:
 - [ ] **Moldura só conectado:** na espera, nenhuma moldura;
       após o Muse confirmar, moldura + PARAR; ao encerrar,
       some tudo. — ⏳
+
+## 23. Posição do cartão do guia pelo indicador (2026-12-22)
+
+> Screenshot do Jonathas na #240: cartão sobrepondo o menu
+> alvo ("Sobrepondo o menu. Não dá para ver. Tem que
+> reajustar a posição da mensagem. Use o indicador como
+> parâmetro").
+
+- [ ] **Alvo embaixo:** passo com alvo na metade inferior
+      (ex.: Versão do OS) → cartão no topo, alvo e bolinha
+      totalmente visíveis e tocáveis. — ⏳
+- [ ] **Alvo em cima:** cartão abaixo do alvo, sem cobrir o
+      item nem a bolinha. — ⏳
+- [ ] **Rolagem:** rolar durante o passo → cartão reposiciona
+      seguindo o indicador, nunca sobre o alvo. — ⏳
+- [ ] **Sem alvo:** cartão no rodapé acima do PARAR; botões
+      Já fiz/Cancelar e PARAR tocáveis. — ⏳

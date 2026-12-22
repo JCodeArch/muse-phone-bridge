@@ -1,5 +1,15 @@
 # Changelog
 
+## Não lançado — posição do cartão do guia pelo indicador
+
+- Cartão do guia não sobrepõe mais o menu alvo (screenshot
+  2026-12-22, #240): posição calculada a partir do
+  indicador/alvo — alvo na metade inferior, cartão no topo;
+  metade superior, cartão abaixo do alvo; margem de
+  segurança ao redor dos bounds; reserva para a pílula
+  PARAR; reposiciona ao avançar passo/rolar. Sem alvo,
+  rodapé acima do PARAR.
+
 ## Não lançado — encerramento automático + nova sessão sem demora
 
 - Guia concluído encerra a sessão sozinho (pedido 2026-12-22,

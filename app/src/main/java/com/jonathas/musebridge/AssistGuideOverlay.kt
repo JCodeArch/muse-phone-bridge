@@ -33,11 +33,12 @@ import android.widget.TextView
  *   cutout ALWAYS): coordenadas do alvo são da tela física
  *   inteira; sem isso a janela ficava dentro das barras do
  *   sistema e a bolinha deslocava do item real.
- * - Cartão inferior: "Passo i de n: <instrução>" + botões
- *   "Já fiz / Próximo" e "Cancelar guia". Cobre só o próprio
- *   retângulo, no rodapé, para não esconder o alvo no meio da
- *   tela. Sem alvo localizado, o cartão aparece sozinho (a
- *   instrução continua valendo — degradação honesta).
+ * - Cartão posicionado a partir do indicador/alvo
+ *   (AssistGuidePolicy.cardTop, 2026-12-22): nunca cobre o
+ *   alvo nem a bolinha — alvo embaixo, cartão no topo; alvo
+ *   em cima, cartão embaixo; reposiciona a cada passo/
+ *   rolagem (show é chamado de novo com o alvo atualizado).
+ *   Sem alvo: rodapé acima do PARAR.
  *
  * Sem serviço de acessibilidade não há overlay: o guia degrada
  * para notificação + cartão na aba Ajuda com os mesmos botões
@@ -120,28 +121,68 @@ class AssistGuideOverlay(context: Context) {
         } else {
             "Já fiz — próximo"
         }
-        if (!cardShown) {
-            val margin = dp(16f).toInt()
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                android.graphics.PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.BOTTOM
-                x = margin
-                y = margin + dp(56f).toInt()
-                width = ctx.resources.displayMetrics.widthPixels -
-                    margin * 2
+        // Posição do cartão a partir do indicador/alvo: mede o
+        // cartão, calcula o topo que não cobre alvo/bolinha nem
+        // o PARAR e (re)posiciona — a cada passo e a cada
+        // rolagem (show chamado com o alvo atualizado).
+        val margin = dp(16f).toInt()
+        val cardWidth =
+            ctx.resources.displayMetrics.widthPixels - margin * 2
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                cardWidth, View.MeasureSpec.EXACTLY
+            ),
+            View.MeasureSpec.makeMeasureSpec(
+                0, View.MeasureSpec.UNSPECIFIED
+            )
+        )
+        val screenHeight = if (
+            android.os.Build.VERSION.SDK_INT >= 30
+        ) {
+            windowManager.maximumWindowMetrics.bounds.height()
+        } else {
+            @Suppress("DEPRECATION")
+            ctx.resources.displayMetrics.heightPixels
+        }
+        val cardY = AssistGuidePolicy.cardTop(
+            screenHeight = screenHeight,
+            cardHeight = card.measuredHeight,
+            targetTop = target?.top,
+            targetBottom = target?.bottom,
+            safety = dp(AssistGuidePolicy.CARD_SAFETY_DP).toInt(),
+            topMargin =
+                dp(AssistGuidePolicy.CARD_TOP_MARGIN_DP).toInt(),
+            bottomReserve =
+                dp(AssistGuidePolicy.CARD_BOTTOM_RESERVE_DP).toInt()
+        )
+        val cardParams = WindowManager.LayoutParams(
+            cardWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = margin
+            y = cardY
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams
+                        .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
-            try {
-                windowManager.addView(card, params)
+        }
+        try {
+            if (cardShown) {
+                windowManager.updateViewLayout(card, cardParams)
+            } else {
+                windowManager.addView(card, cardParams)
                 cardShown = true
-            } catch (_: Exception) {
-                cardShown = false
             }
+        } catch (_: Exception) {
+            cardShown = false
         }
         if (target != null) {
             highlight.target = RectF(target)

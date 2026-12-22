@@ -43,6 +43,62 @@ object AssistGuidePolicy {
         return (left + right) / 2f to (top + bottom) / 2f
     }
 
+    /** Margem de segurança (dp) entre cartão e alvo/bolinha. */
+    const val CARD_SAFETY_DP = 24f
+    /** Reserva inferior (dp) p/ pílula PARAR + respiro. */
+    const val CARD_BOTTOM_RESERVE_DP = 88f
+    /** Margem superior (dp): abaixo da barra de status/recorte. */
+    const val CARD_TOP_MARGIN_DP = 56f
+
+    /**
+     * Posição vertical (topo, px) do cartão do guia calculada
+     * a partir do indicador/alvo (Jonathas, 2026-12-22:
+     * "Sobrepondo o menu. Não dá para ver. Tem que reajustar a
+     * posição da mensagem. Use o indicador como parâmetro").
+     * O cartão fixo no rodapé cobria o alvo na metade inferior.
+     *
+     * Regra: alvo na metade inferior → cartão no topo; alvo na
+     * metade superior → cartão abaixo do alvo; se o lado
+     * preferido não couber, usa o lado com mais espaço. Sempre
+     * com margem de segurança ao redor dos bounds do alvo, sem
+     * cobrir alvo nem bolinha, e sem cobrir a pílula PARAR
+     * (reserva inferior). Sem alvo conhecido: rodapé (acima do
+     * PARAR), sem cobrir o centro da tela. Se nenhum lado
+     * couber (alvo/cartão enormes), escolhe o maior espaço e
+     * limita à tela — sobreposição só nesse caso extremo.
+     */
+    fun cardTop(
+        screenHeight: Int, cardHeight: Int,
+        targetTop: Int?, targetBottom: Int?,
+        safety: Int, topMargin: Int, bottomReserve: Int
+    ): Int {
+        val maxTop = (screenHeight - bottomReserve - cardHeight)
+            .coerceAtLeast(topMargin)
+        if (targetTop == null || targetBottom == null ||
+            targetBottom <= targetTop
+        ) {
+            return maxTop
+        }
+        val spaceAbove = targetTop - safety - topMargin
+        val spaceBelow =
+            screenHeight - bottomReserve - targetBottom - safety
+        val fitsAbove = cardHeight <= spaceAbove
+        val fitsBelow = cardHeight <= spaceBelow
+        val center = (targetTop + targetBottom) / 2
+        val preferAbove = center > screenHeight / 2
+        return when {
+            preferAbove && fitsAbove -> topMargin
+            !preferAbove && fitsBelow -> targetBottom + safety
+            fitsAbove && fitsBelow ->
+                if (spaceAbove >= spaceBelow) topMargin
+                else targetBottom + safety
+            fitsAbove -> topMargin
+            fitsBelow -> targetBottom + safety
+            spaceAbove >= spaceBelow -> topMargin
+            else -> maxTop
+        }.coerceIn(topMargin, maxTop)
+    }
+
     const val MAX_STEPS = 12
     const val MAX_STEP_CHARS = 200
     const val MAX_TARGET_CHARS = 80
