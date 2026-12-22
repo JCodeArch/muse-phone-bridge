@@ -34,16 +34,12 @@ import android.widget.Button
  * segunda camada.
  *
  * 1. Moldura: tela cheia, FLAG_NOT_TOUCHABLE — nunca intercepta
- *    toque do usuário nem do gesto do Muse. Efeito de
- *    fumaça/brilho (pedido do Jonathas, 2026-12-19: "a borda
- *    roxa que aparece deve ter o efeito de fumaça e ficar
- *    brilhando"): camadas translúcidas borradas (BlurMaskFilter)
- *    ao redor de um núcleo roxo sólido, com pulso lento de alfa
- *    (animador de propriedade, GPU; o desenho é uma vez só, em
- *    camada de software para o borrão existir, e fica em cache)
- *    e cancelada ao esconder; tela apagada encerra a sessão,
- *    então não há animação rodando com a tela desligada. Ao
- *    finalizar a sessão a moldura some (hide() em todo fim).
+ *    toque do usuário nem do gesto do Muse. Redesenho discreto
+ *    (2026-12-21, "a moldura ainda está ridícula"): borda fina
+ *    elegante com halo suave, sem a fumaça exagerada da #234.
+ *    E SÓ aparece quando o Muse realmente conectou E confirmou
+ *    o pedido (ack) — durante a espera, nada de moldura, só o
+ *    status na aba Ajuda. Ao finalizar, some (hide()).
  * 2. Pílula PARAR mínima no canto inferior: o requisito de
  *    segurança continua — parar a sessão em UM toque a partir de
  *    qualquer tela, sem abrir shade nem voltar ao app. Ela cobre
@@ -68,10 +64,27 @@ class AssistControlFrame(context: Context, onStop: () -> Unit) {
     }
 
     private val stopPill = Button(context).apply {
-        text = "■ PARAR"
+        text = "■ Parar"
         textSize = 13f
         setTextColor(Color.WHITE)
-        setBackgroundColor(Color.parseColor("#7E57C2"))
+        background = android.graphics.drawable.GradientDrawable()
+            .apply {
+                cornerRadius = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, 20f,
+                    resources.displayMetrics
+                )
+                setColor(Color.parseColor("#7E57C2"))
+                alpha = 235
+            }
+        val padH = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, 16f, resources.displayMetrics
+        ).toInt()
+        val padV = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, 8f, resources.displayMetrics
+        ).toInt()
+        setPadding(padH, padV, padH, padV)
+        minWidth = 0
+        minimumWidth = 0
         contentDescription = "Parar a ajuda do Muse"
         setOnClickListener { onStop() }
     }
@@ -164,8 +177,8 @@ class AssistControlFrame(context: Context, onStop: () -> Unit) {
         // Brilho respirando: alfa sobe e desce devagar, o glow
         // esfumaçado acende e apaga junto (a view inteira pulsa,
         // sem redesenho por frame).
-        pulse = ObjectAnimator.ofFloat(frameView, View.ALPHA, 0.55f, 1f).apply {
-            duration = 1800
+        pulse = ObjectAnimator.ofFloat(frameView, View.ALPHA, 0.78f, 1f).apply {
+            duration = 2400
             repeatCount = ObjectAnimator.INFINITE
             repeatMode = ObjectAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
@@ -186,18 +199,17 @@ class AssistControlFrame(context: Context, onStop: () -> Unit) {
             context.resources.displayMetrics
         )
 
-        /** Centro do núcleo a 10 dp da borda: a fumaça mais larga
-         *  (30 dp) desvanece até a borda da tela sem corte duro. */
-        private val centerInsetPx = dp(10f)
-        private val radiusPx = dp(28f)
+        /** Borda fina e discreta (2026-12-21): núcleo de 3 dp a
+         *  5 dp da borda da tela + halo suave de 9 dp. Sem
+         *  fumaça: indicador elegante de controle, não decoração
+         *  gritando sobre o conteúdo. */
+        private val centerInsetPx = dp(5f)
+        private val radiusPx = dp(22f)
 
-        /** (largura dp, alfa, borrão dp, cor) da camada mais
-         *  externa/esfumaçada até o núcleo sólido. */
+        /** (largura dp, alfa, borrão dp, cor): halo + núcleo. */
         private val layers = listOf(
-            Layer(30f, 26, 18f, "#9575CD"),
-            Layer(20f, 44, 12f, "#7E57C2"),
-            Layer(12f, 80, 7f, "#7E57C2"),
-            Layer(5f, 255, 0f, "#7E57C2")
+            Layer(9f, 52, 6f, "#9575CD"),
+            Layer(3f, 235, 0f, "#7E57C2")
         ).map { layer ->
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE

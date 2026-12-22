@@ -46,6 +46,7 @@ class MuseAssistService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var controlFrame: AssistControlFrame
     private lateinit var touchIndicator: AssistTouchIndicator
+    private lateinit var guideOverlay: AssistGuideOverlay
 
     /** Pacote em primeiro plano (último TYPE_WINDOW_STATE_CHANGED). */
     @Volatile
@@ -60,13 +61,29 @@ class MuseAssistService : AccessibilityService() {
 
     private val sessionListener = object : AssistSession.Listener {
         override fun onSessionStarted(sessionId: String, goal: String, expiresInMs: Long) {
-            mainHandler.post { controlFrame.show() }
+            // Moldura NÃO aparece na espera (2026-12-21): só
+            // quando o Muse conectou e confirmou (ack), via
+            // AssistBridge.showControlFrame() do RelayService.
         }
 
         override fun onSessionEnded(reason: String) {
+            AssistGuideState.clear()
             mainHandler.post {
                 controlFrame.hide()
                 touchIndicator.hide()
+                if (::guideOverlay.isInitialized) guideOverlay.hide()
+            }
+        }
+    }
+
+    /** Guia avançou/concluiu/cancelou: redesenha ou esconde. */
+    private val guideListener = object : AssistGuideState.Listener {
+        override fun onGuideEvent(event: String, index: Int, total: Int) {
+            mainHandler.post {
+                if (AssistGuideState.isActive) refreshGuide()
+                else if (::guideOverlay.isInitialized) {
+                    guideOverlay.hide()
+                }
             }
         }
     }
@@ -75,19 +92,95 @@ class MuseAssistService : AccessibilityService() {
         super.onServiceConnected()
         controlFrame = AssistControlFrame(this) { AssistSession.end("user_stop") }
         touchIndicator = AssistTouchIndicator(this)
+        guideOverlay = AssistGuideOverlay(this)
         AssistBridge.set(this)
         AssistSession.addListener(sessionListener)
+        AssistGuideState.addListener(guideListener)
         // Se o processo morreu no meio de uma sessão, o estado em
         // memória se foi; o espelho em prefs pode dizer "ativa", mas
         // sem sessão viva não há o que mostrar. A moldura só aparece
         // em onSessionStarted de uma sessão nova.
-        if (AssistSession.isActive) controlFrame.show()
+        if (AssistSession.isAcked) controlFrame.show()
+        if (AssistGuideState.isActive) refreshGuide()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         event.packageName?.toString()?.let { currentPackage = it }
         event.className?.toString()?.let { currentActivity = it }
+        // Modo guiado: avanço automático quando a tela vira a
+        // esperada pelo passo atual; senão, redesenha o destaque
+        // (o alvo pode ter aparecido/mudado de lugar).
+        val current = AssistGuideState.current() ?: return
+        val (guide, idx) = current
+        val step = guide.steps[idx]
+        if (AssistGuidePolicy.expects(step, currentPackage, null)) {
+            AssistGuideState.next(auto = true)
+        } else {
+            mainHandler.post { refreshGuide() }
+        }
+    }
+
+    /** Moldura só com Muse conectado+ack (chamado pelo
+     *  RelayService via AssistBridge). */
+    fun showControlFrame() {
+        mainHandler.post { controlFrame.show() }
+    }
+
+    /** Desenha o passo atual do guia: cartão + destaque no alvo
+     *  (texto procurado na janela ativa; fallback bounds do
+     *  dump). false = sem guia ativo. */
+    fun refreshGuide(): Boolean {
+        val (guide, idx) = AssistGuideState.current() ?: return false
+        val step = guide.steps[idx]
+        mainHandler.post {
+            var target: Rect? = null
+            if (step.targetText.isNotEmpty()) {
+                target = findNodeBounds(step.targetText)
+            }
+            if (target == null && step.bounds != null) {
+                target = Rect(
+                    step.bounds[0], step.bounds[1],
+                    step.bounds[2], step.bounds[3]
+                )
+            }
+            // Avanço por texto esperado já visível.
+            if (step.expectText.isNotEmpty() &&
+                findNodeBounds(step.expectText) != null
+            ) {
+                AssistGuideState.next(auto = true)
+                return@post
+            }
+            if (::guideOverlay.isInitialized) {
+                guideOverlay.show(
+                    guide.title, idx, guide.steps.size, step.text,
+                    target
+                )
+            }
+        }
+        return true
+    }
+
+    fun hideGuide() {
+        mainHandler.post {
+            if (::guideOverlay.isInitialized) guideOverlay.hide()
+        }
+    }
+
+    /** Bounds do primeiro nó visível com este texto (busca
+     *  limitada na janela ativa). Nunca lê campo de senha. */
+    private fun findNodeBounds(text: String): Rect? {
+        val root = rootInActiveWindow ?: return null
+        try {
+            val found = root.findAccessibilityNodeInfosByText(text)
+            for (node in found) {
+                if (node.isPassword) continue
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty) return r
+            }
+        } catch (_: Exception) { /* sem alvo: só cartão */ }
+        return null
     }
 
     override fun onInterrupt() {
@@ -104,6 +197,7 @@ class MuseAssistService : AccessibilityService() {
     override fun onDestroy() {
         AssistSession.end("service_disabled")
         AssistSession.removeListener(sessionListener)
+        AssistGuideState.removeListener(guideListener)
         AssistBridge.clear(this)
         try {
             controlFrame.hide()

@@ -711,3 +711,36 @@ aparelho:
       linha do tempo fica na última sessão. — ⏳
 - [ ] **Cancelar na espera:** Parar agora durante a espera
       encerra na hora, sem aviso posterior. — ⏳
+
+## 19. Modo guiado + moldura só conectado (2026-12-21 noite)
+
+> Regra do Jonathas: se não conseguir fazer o pedido direto,
+> identificar o aparelho e guiar o caminho inteiro, indicando
+> onde tocar como um app ensinando o uso; o usuário clica
+> conforme a indicação. Moldura só quando o Muse realmente
+> estiver conectado — e discreta, sem fumaça exagerada.
+> Diagnóstico da noite: speak/settings/failed caíram em
+> action_blocked/rate_limited (1 ação/2 s aplicado também a
+> feedback/fala); acessibilidade estava ativa.
+
+- [ ] **Sem moldura na espera:** iniciar sessão sem o Muse
+      conectado → nenhuma moldura/pílula sobre a tela, só o
+      status na aba Ajuda. Ao Muse conectar e confirmar,
+      moldura fina discreta aparece; ao encerrar, some. — ⏳
+- [ ] **Sequência rápida:** info → speak → settings → needs_tap
+      → failed em sequência imediata → nenhum action_blocked;
+      devolutiva final fecha a sessão e limpa a caixa. — ⏳
+- [ ] **Guia com alvo:** Muse abre Configurações e guia
+      (ex.: modo desenvolvedor): cartão "Passo i de n" +
+      anel pulsante no item indicado, toque do usuário passa
+      direto; "Já fiz — próximo" avança; avanço automático
+      quando a tela esperada abre; concluir/cancelar avisa o
+      Muse e entra na linha do tempo. — ⏳
+- [ ] **Guia sem acessibilidade:** desligar o serviço,
+      iniciar sessão → timeline avisa "posso guiar, mas não
+      tocar por você"; guia aparece por notificação + cartão
+      na aba Ajuda com Próximo/Cancelar; fala e devolutiva
+      funcionam. — ⏳
+- [ ] **Aparelho identificado:** device-info traz modelo/
+      fabricante/Android/acessibilidade e o caminho guiado
+      segue os menus reais do HyperOS deste aparelho. — ⏳

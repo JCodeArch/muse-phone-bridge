@@ -356,7 +356,7 @@ class MainActivity : AppCompatActivity() {
             else "Serviço de acessibilidade: inativo"
         findViewById<TextView>(R.id.assistServiceHint).text =
             if (serviceOn) "O serviço está ativo. O Muse só lê a tela e toca nela durante uma sessão que você iniciar aqui — nunca sozinho."
-            else "Sem o serviço ativo, o Muse não consegue ver a tela nem tocar nela. Siga o guia abaixo para ativar (só precisa fazer uma vez)."
+            else "Acessibilidade desligada: posso guiar, mas não tocar por você. O Muse ainda fala, avisa e guia passo a passo; para ele ver a tela e tocar nela, ative o serviço pelo guia abaixo (uma vez só)."
         // Guia e atalhos de ativacao so aparecem quando fazem falta.
         findViewById<android.view.View>(R.id.assistGuideCard).visibility =
             if (serviceOn) android.view.View.GONE else android.view.View.VISIBLE
@@ -463,9 +463,10 @@ class MainActivity : AppCompatActivity() {
                 setAssistChip(
                     "Falta ativar o serviço", R.drawable.bg_pill_red, "#B3261E"
                 )
-                detail.text = "Ative o serviço de acessibilidade pelo " +
-                    "guia abaixo (uma vez só). Depois é só declarar o " +
-                    "objetivo aqui e tocar em Iniciar."
+                detail.text = "Sem acessibilidade o Muse guia você " +
+                    "passo a passo, mas não toca na tela. Ative pelo " +
+                    "guia abaixo (uma vez só) para ajuda completa — " +
+                    "ou declare o objetivo e toque em Iniciar mesmo assim."
             }
             assistJustEnded -> {
                 setAssistChip(
@@ -627,6 +628,31 @@ class MainActivity : AppCompatActivity() {
             val goal = AssistSession.goal
             findViewById<TextView>(R.id.assistSessionGoal).text =
                 if (goal.isNullOrBlank()) "(objetivo não declarado)" else goal
+        }
+
+        // Modo guiado: passo atual + botões na aba Ajuda (é o
+        // guia quando não há overlay; com overlay, espelha).
+        val guideRow = findViewById<android.view.View>(
+            R.id.assistGuideStepRow
+        )
+        val guideCurrent = if (sessionRunning) {
+            AssistGuideState.current()
+        } else {
+            null
+        }
+        if (guideCurrent == null) {
+            guideRow.visibility = android.view.View.GONE
+        } else {
+            val (guide, idx) = guideCurrent
+            guideRow.visibility = android.view.View.VISIBLE
+            findViewById<TextView>(R.id.assistGuideStepText).text =
+                AssistGuidePolicy.stepLabel(
+                    idx, guide.steps.size, guide.steps[idx].text
+                )
+            findViewById<Button>(R.id.assistGuideNextButton)
+                .setOnClickListener { AssistGuideState.next() }
+            findViewById<Button>(R.id.assistGuideCancelButton)
+                .setOnClickListener { AssistGuideState.cancel() }
         }
 
         // Linha do tempo (transparência 2026-12-21): fatos com
@@ -1863,7 +1889,7 @@ class MainActivity : AppCompatActivity() {
                             "empty_goal" -> "Descreva o objetivo da sessão primeiro."
                             "network_not_allowed" -> "A sessão precisa de Wi-Fi (ou libere os dados móveis na aba Drive)."
                             "key_expired" -> "Chave expirada. Revogue o pareamento para gerar uma nova."
-                            "assist_service_not_enabled" -> "O serviço de acessibilidade está inativo. Siga o guia de ativação acima primeiro."
+                            "assist_service_not_enabled" -> "O serviço de acessibilidade está inativo."
                             else -> "Não foi possível iniciar a ajuda (${result.reason})."
                         },
                         android.widget.Toast.LENGTH_LONG
