@@ -1,5 +1,23 @@
 # Changelog
 
+## Não lançado — modo guiado, moldura só conectado, fim do action_blocked falso
+
+- Causa raiz do action_blocked de 2026-12-21: rate limit de
+  1 ação/2 s aplicado também a feedback/fala — speak, settings
+  e o feedback final caíram em rate_limited em sequência rápida
+  e a sessão ficou sem fechamento. Comunicação (feedback, fala,
+  guia, fim) isenta do rate limit/teto de ações (teto próprio);
+  cliente espaça ações e mostra o detail do erro.
+- Modo guiado assist_guide: cartão "Passo i de n" + anel no alvo
+  (overlay de acessibilidade, sem permissão nova), avanço por
+  botão ou tela esperada, eventos ao Muse; sem acessibilidade
+  degrada para notificação + aba Ajuda e a sessão ainda começa.
+- device-info identifica o aparelho (modelo/fabricante/Android/
+  acessibilidade) para caminho específico do modelo.
+- Moldura redesenhada fina e discreta, só após Muse conectado
+  e pedido confirmado (ack); instruções v13.
+
+
 All notable changes to Muse Phone Bridge.
 
 ## [Unreleased] — Transparência da sessão em tempo real (2026-12-21)

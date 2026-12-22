@@ -68,7 +68,8 @@ class RelayService : Service() {
             "assist_type", "assist_scroll", "assist_back",
             "assist_home", "assist_recents", "assist_notifications",
             "assist_quick_settings", "assist_lock", "assist_open",
-            "assist_feedback", "assist_ack", "assist_end"
+            "assist_feedback", "assist_ack", "assist_end",
+            "assist_guide"
         )
         /** Verificação de expiração da chave: de quanto em quanto
          *  tempo o expiryChecker confere a validade. Um minuto é o
@@ -997,6 +998,44 @@ class RelayService : Service() {
         }
     }
 
+    /** Eventos do modo guiado → Muse + linha do tempo +
+     *  notificação do passo (sem acessibilidade, a notificação
+     *  e a aba Ajuda são o guia; com ela, o cartão overlay). */
+    private val guideListener = object : AssistGuideState.Listener {
+        override fun onGuideEvent(event: String, index: Int, total: Int) {
+            val current = AssistGuideState.current()
+            val stepText = current?.let {
+                AssistGuidePolicy.stepLabel(
+                    it.second, it.first.steps.size,
+                    it.first.steps[it.second].text
+                )
+            } ?: ""
+            val timelineText = when (event) {
+                "started" -> "Guia iniciado: $stepText"
+                "advanced", "advanced_auto" -> "Guia: $stepText"
+                "completed" -> "Guia concluído pelo Jonathas"
+                "cancelled" -> "Guia cancelado pelo Jonathas"
+                else -> "Guia: $event"
+            }
+            AssistSession.recordGuideEvent(timelineText)
+            getSharedPreferences("assist_state", MODE_PRIVATE).edit()
+                .putString("guide_json", AssistGuideState.mirrorJson())
+                .apply()
+            if (event == "started" || event == "advanced" ||
+                event == "advanced_auto"
+            ) {
+                notifyFeedback("Guia do Muse", stepText)
+            }
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", "assist_guide_event")
+                put("event", event)
+                put("index", index)
+                put("total", total)
+                if (stepText.isNotEmpty()) put("step", stepText)
+            })
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         diagServiceRunning = true
@@ -1009,6 +1048,7 @@ class RelayService : Service() {
             .putBoolean("progress_visible", false)
             .apply()
         AssistSession.addListener(assistListener)
+        AssistGuideState.addListener(guideListener)
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
             NotificationChannel(
@@ -2394,7 +2434,7 @@ class RelayService : Service() {
                 .bufferedReader().readText()
             sendBlobJson(org.json.JSONObject().apply {
                 put("cmd", "muse-instructions")
-                put("version", 12)
+                put("version", 13)
                 put("text", text)
             })
             val battery = (getSystemService(BATTERY_SERVICE)
@@ -2421,6 +2461,14 @@ class RelayService : Service() {
                 // (Dentro do apply, `this` é o JSONObject; o contexto
                 // do serviço é `this@RelayService`.)
                 put("watch_id", WatchId.get(this@RelayService))
+                // Identidade do aparelho (2026-12-21): o Muse
+                // adapta o caminho guiado ao modelo/HyperOS e
+                // sabe se pode tocar (acessibilidade) ou só guiar.
+                put("device_manufacturer", android.os.Build.MANUFACTURER)
+                put("device_model", android.os.Build.MODEL)
+                put("android_version", android.os.Build.VERSION.RELEASE)
+                put("android_sdk", android.os.Build.VERSION.SDK_INT)
+                put("accessibility_enabled", AssistBridge.isAlive())
             })
             ActivityLog.log(this, "Instruções enviadas ao Muse.")
             // Se uma sessão já estava ativa quando o canal E2E ficou
@@ -4025,6 +4073,9 @@ class RelayService : Service() {
                     ActivityLog.log(
                         this, "Muse confirmou que recebeu o pedido."
                     )
+                    // Moldura só agora: Muse conectado E pedido
+                    // confirmado (2026-12-21).
+                    AssistBridge.showControlFrame()
                     sendBlobJson(org.json.JSONObject().apply {
                         put("cmd", action)
                         put("session_id", sessionId)
@@ -4052,7 +4103,10 @@ class RelayService : Service() {
                 })
                 return
             }
-            is AssistSession.Validation.Ok -> { /* segue */ }
+            is AssistSession.Validation.Ok -> {
+                // Primeiro comando validado também é ack: moldura.
+                AssistBridge.showControlFrame()
+            }
         }
         // 1b. Devolutiva (assist_feedback, regras de 2026-12-20):
         // só exibição/notificação, nenhuma ação na tela — por
@@ -4101,6 +4155,35 @@ class RelayService : Service() {
                     else "muse_failed"
                 )
             }
+            return
+        }
+        // 1c. Modo guiado (assist_guide, 2026-12-21): exibição
+        // passo a passo, como feedback vem antes da checagem de
+        // tela/acessibilidade — guiar é justamente o caminho
+        // quando o Muse não pode tocar. Com acessibilidade, o
+        // overlay mostra cartão+destaque; sem ela, notificação +
+        // aba Ajuda (degradação declarada na resposta).
+        if (action == "assist_guide") {
+            val guide = AssistGuidePolicy.parse(cmd)
+            if (guide == null) {
+                refuse("action_blocked", "invalid_guide")
+                return
+            }
+            AssistAuditLog.log(
+                this, sessionId, action, fgPackage,
+                "steps=${guide.steps.size}", "ok"
+            )
+            AssistGuideState.start(guide)
+            val overlay = AssistBridge.refreshGuide()
+            sendBlobJson(org.json.JSONObject().apply {
+                put("cmd", action)
+                put("session_id", sessionId)
+                put("ok", true)
+                put("steps", guide.steps.size)
+                put("overlay", overlay)
+                put("accessibility", AssistBridge.isAlive())
+                put("next_seq", AssistSession.nextSeq())
+            })
             return
         }
         // 2. Tela desbloqueada e acesa. Se travou/apagou, a sessão

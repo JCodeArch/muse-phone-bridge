@@ -78,6 +78,18 @@ Comandos:
         ativa; a fala para sozinha quando a sessao encerra.
     speak-stop
         Para a fala atual na hora.
+    guide <passo1> | <passo2> | ...
+        Modo guiado (regra 2026-12-21): quando nao puder fazer
+        direto, identifique o aparelho pelo device-info, abra a
+        tela inicial (settings) e guie o caminho inteiro passo a
+        passo — o app mostra cartao "Passo i de n" + anel no
+        alvo e o Jonathas toca conforme a indicacao. Forma
+        completa: guide-json {"title":"...","steps":[{"text":
+        "Toque em Sobre o telefone","target_text":"Sobre o
+        telefone","bounds":[x1,y1,x2,y2],"expect_package":
+        "com.android.settings","expect_text":"Versao"}]}
+        Acompanhe assist_guide_event ate completed/cancelled;
+        nunca so jogue o passo a passo em texto e encerre.
     feedback <info|needs_tap|done|failed> <mensagem...>
         Devolutiva da sessao (regras do Jonathas, 2026-12-20):
         o app mostra NOTIFICACAO com a mensagem, exibe na aba
@@ -224,6 +236,8 @@ USAGE = """Comandos de assistencia (um por linha no modo interativo):
   speak <texto...>                         fala no celular (max. 500 caracteres)
   speak-stop                               para a fala atual
   feedback <status> <mensagem...>          devolutiva (info|needs_tap|done|failed)
+  guide <passo1> | <passo2> | ...          guia passo a passo na tela
+  guide-json <json>                        guia com alvo/bounds/expect
   notifications | quicksettings | lock     acoes globais do Android
   end                                      encerra a sessao
   help                                     mostra esta lista
@@ -447,13 +461,34 @@ def parse_command(args):
                 % (len(message), MAX_FEEDBACK_CHARS))
         return {"cmd": "assist_feedback", "status": status,
                 "message": message}
+    if name == "guide":
+        raw = " ".join(args[1:]).strip()
+        steps = [t.strip() for t in raw.split("|") if t.strip()]
+        if not steps or len(steps) > 12:
+            raise ValueError(
+                "uso: guide <passo1> | <passo2> | ... (1 a 12 passos)")
+        return {"cmd": "assist_guide",
+                "steps": [{"text": t[:200]} for t in steps]}
+    if name == "guide-json":
+        raw = " ".join(args[1:]).strip()
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            raise ValueError("uso: guide-json {\"steps\":[...]}")
+        steps = payload.get("steps") if isinstance(payload, dict) else None
+        if not isinstance(steps, list) or not steps or len(steps) > 12:
+            raise ValueError("guide-json: steps precisa de 1 a 12 itens")
+        cmd = {"cmd": "assist_guide", "steps": steps}
+        if payload.get("title"):
+            cmd["title"] = str(payload["title"])[:80]
+        return cmd
     if name == "end":
         return {"cmd": "assist_end", "reason": "muse-ended"}
     raise ValueError(
         "comando desconhecido: %s "
         "(use: screen, tap, swipe, type, back, home, recents, open, "
         "flashlight, volume, ringer, media, brightness, rotate, dnd, "
-        "settings, vibrate, speak, speak-stop, feedback, "
+        "settings, vibrate, speak, speak-stop, feedback, guide, "
         "notifications, quicksettings, lock, end)"
         % name)
 
@@ -487,6 +522,20 @@ class AssistSession:
         telefone. Levanta TimeoutError sem resposta, PeerOfflineError
         se o celular sair da sala, ou SessionEndedError se o telefone
         encerrar a sessao."""
+        # Ritmo: acoes na tela/diretas tem rate limit de 1/2 s no
+        # telefone (causa do action_blocked de 2026-12-21 quando
+        # comandos foram enfileirados rapido demais). Comunicacao
+        # (feedback/fala/guia/fim) e isenta no app novo; mesmo
+        # assim espacamos as acoes aqui para nunca cair nele.
+        comm = cmd.get("cmd") in (
+            "assist_feedback", "assist_speak", "assist_speak_stop",
+            "assist_guide", "assist_end", "assist_ack")
+        if not comm:
+            wait = 2.1 - (time.time() - getattr(
+                self, "_last_action_at", 0))
+            if wait > 0:
+                time.sleep(wait)
+            self._last_action_at = time.time()
         self.seq += 1
         wire = build_assist_command(
             self.session_key, self.seq,
@@ -504,6 +553,12 @@ class AssistSession:
                 continue
             if obj.get("cmd") == "assist-ended":
                 raise SessionEndedError("o telefone encerrou a sessao")
+            if obj.get("cmd") == "assist_guide_event":
+                print("GUIA: %s (passo %s de %s)%s" % (
+                    obj.get("event"), (obj.get("index") or 0) + 1,
+                    obj.get("total"),
+                    (" — " + obj["step"]) if obj.get("step") else ""))
+                continue
             if obj.get("cmd") in ("muse-instructions", "device-info",
                                   "assist-start"):
                 continue
@@ -560,6 +615,13 @@ def handle_response(resp):
             print("Fala parada (estava falando: %s)."
                   % ("sim" if resp.get("was_speaking") else "nao"))
             return True
+        if resp.get("cmd") == "assist_guide":
+            print("Guia iniciado: %s passos, overlay=%s, "
+                  "acessibilidade=%s. Acompanhe os eventos do guia "
+                  "ate concluir ou cancelar; devolutiva em cada "
+                  "passo." % (resp.get("steps"), resp.get("overlay"),
+                              resp.get("accessibility")))
+            return True
         if resp.get("cmd") == "assist_feedback":
             if resp.get("terminal"):
                 print("Devolutiva entregue (%s): o app notificou o "
@@ -597,7 +659,9 @@ def handle_response(resp):
             print("OK: %s" % resp.get("cmd"))
         return True
     code = resp.get("error") or "unknown_error"
-    print("ERRO %s: %s" % (code, explain_error(code)))
+    detail = resp.get("detail") or ""
+    print("ERRO %s%s: %s" % (
+        code, ("/" + detail) if detail else "", explain_error(code)))
     if code in SESSION_ERRORS:
         raise SessionEndedError("sessao invalida/encerrada: %s" % code)
     return False

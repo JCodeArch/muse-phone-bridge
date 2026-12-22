@@ -123,20 +123,22 @@ check("ditado continua so no toque e confirmado antes de iniciar",
       and "AssistSession.isActive" in MAIN)
 
 # 2+3. Moldura fumaca/brilho, some ao finalizar, nao bloqueia toque
-check("glow: camadas translucidas borradas + nucleo solido",
+# 2026-12-21: fumaca exagerada aposentada ("moldura ridicula"):
+# borda fina discreta + halo suave, so apos ack (test_assist_guide).
+check("moldura discreta: nucleo fino + halo suave",
       "BlurMaskFilter" in FRAME
-      and "Layer(30f, 26, 18f" in FRAME
-      and "Layer(5f, 255, 0f" in FRAME
+      and "Layer(9f, 52, 6f" in FRAME
+      and "Layer(3f, 235, 0f" in FRAME
       and "LAYER_TYPE_SOFTWARE" in FRAME)
-check("brilho pulsante lento de alfa, sem redesenho por frame",
-      "ofFloat(frameView, View.ALPHA, 0.55f, 1f)" in FRAME
-      and "duration = 1800" in FRAME
+check("pulso discreto de alfa, sem redesenho por frame",
+      "ofFloat(frameView, View.ALPHA, 0.78f, 1f)" in FRAME
+      and "duration = 2400" in FRAME
       and ".invalidate(" not in FRAME)
 check("moldura nao intercepta toque (NOT_TOUCHABLE mantido)",
       "FLAG_NOT_TOUCHABLE" in FRAME
       and "TYPE_ACCESSIBILITY_OVERLAY" in FRAME)
-check("pilula PARAR intacta e tocavel",
-      '"■ PARAR"' in FRAME and "setOnClickListener { onStop() }" in FRAME)
+check("pilula Parar discreta e tocavel",
+      '"■ Parar"' in FRAME and "setOnClickListener { onStop() }" in FRAME)
 check("hide cancela pulso e remove as duas janelas (some no fim)",
       "pulse?.cancel()" in FRAME
       and "removeView(frameView)" in FRAME

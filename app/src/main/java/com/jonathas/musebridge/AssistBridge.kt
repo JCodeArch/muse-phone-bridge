@@ -73,6 +73,32 @@ object AssistBridge {
         return result ?: errorResult("timeout", "action=$action")
     }
 
+    /** Mostra a moldura — SÓ depois do ack do Muse (2026-12-21:
+     *  "só deve aparecer quando o Muse realmente estiver
+     *  conectado"). Quem chama é o RelayService ao validar ack/
+     *  primeiro comando. Sem serviço vivo, nada acontece (a
+     *  notificação persistente continua sendo o sinal). */
+    fun showControlFrame() {
+        try {
+            service?.showControlFrame()
+        } catch (_: Exception) { /* acessório */ }
+    }
+
+    /** Atualiza o cartão/destaque do modo guiado no overlay.
+     *  Devolve false sem serviço de acessibilidade (guia degrada
+     *  para notificação + aba Ajuda). */
+    fun refreshGuide(): Boolean = try {
+        service?.refreshGuide() ?: false
+    } catch (_: Exception) {
+        false
+    }
+
+    fun hideGuide() {
+        try {
+            service?.hideGuide()
+        } catch (_: Exception) { /* acessório */ }
+    }
+
     /** Sinal visual de ação direta executada (pulso da moldura).
      *  Acessório: sem serviço vivo, nada acontece. */
     fun flashControlFrame() {

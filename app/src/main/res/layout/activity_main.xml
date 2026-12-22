@@ -1008,6 +1008,43 @@
                 <!-- Linha do tempo da sessao (transparencia
                      2026-12-21): cada fato com horario, em tempo
                      real; o relogio de 15 min e secundario. -->
+                <!-- Modo guiado sem overlay (sem acessibilidade):
+                     passo atual + botoes, espelho do cartao. -->
+                <LinearLayout
+                    android:id="@+id/assistGuideStepRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_goal_box"
+                    android:orientation="vertical"
+                    android:padding="12dp"
+                    android:visibility="gone">
+                    <TextView
+                        android:id="@+id/assistGuideStepText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="#2D2338"
+                        android:textSize="15sp" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="end"
+                        android:orientation="horizontal">
+                        <Button
+                            android:id="@+id/assistGuideCancelButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Cancelar guia" />
+                        <Button
+                            android:id="@+id/assistGuideNextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Já fiz — próximo"
+                            android:textColor="#FFFFFF"
+                            app:backgroundTint="#7E57C2" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <TextView
                     android:id="@+id/assistTimeline"
                     android:layout_width="match_parent"

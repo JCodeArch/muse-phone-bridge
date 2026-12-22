@@ -186,8 +186,8 @@ check("cliente: terminal nao diz 'sessao continua'",
       "terminal_feedback" in CLIENT)
 
 # 5. Instrucoes v11 com as tres regras
-check("instrucoes v12 (arquivo e versao enviada)",
-      "Muse Bridge v12" in INSTR and 'put("version", 12)' in RELAY)
+check("instrucoes v13 (arquivo e versao enviada)",
+      "Muse Bridge v13" in INSTR and 'put("version", 13)' in RELAY)
 check("regra 1: devolutiva, nunca silencio",
       "NUNCA DEIXE O JONATHAS ESPERANDO EM SILÊNCIO" in INSTR)
 check("regra 2: impossivel = mensagem amigavel + needs_tap",

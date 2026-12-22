@@ -78,6 +78,13 @@ object AssistSession {
     }
 
     private const val PREFS = "assist_state"
+
+    /** Comandos de comunicação isentos do rate limit de ação. */
+    val COMM_ACTIONS = setOf(
+        "assist_feedback", "assist_speak", "assist_speak_stop",
+        "assist_guide", "assist_end"
+    )
+    const val MAX_COMM_PER_SESSION = 300
     private const val DOMAIN = "assist-session-v1"
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -92,6 +99,9 @@ object AssistSession {
     private var expiresAtMs = 0L
     private var lastSeq = 0L
     private var actionCount = 0
+    /** Comandos de comunicação (feedback/fala/guia/fim): teto
+     *  próprio, sem rate limit de ação — ver validate(). */
+    private var commCount = 0
     /** Último comando validado (para o idle timeout). */
     private var lastActionAtMs = 0L
     /** Última ação executada (para o rate limit de 1 ação/2 s). */
@@ -183,9 +193,13 @@ object AssistSession {
         if (PairingStore(appCtx).isExpired()) {
             return StartResult.Failed("key_expired")
         }
-        if (!AssistBridge.isAlive()) {
-            return StartResult.Failed("assist_service_not_enabled")
-        }
+        // Sem acessibilidade a sessão AINDA começa (2026-12-21):
+        // o Muse pode falar, devolutivar e GUIAR passo a passo
+        // (cartão na aba Ajuda + notificação); só não lê a tela
+        // nem toca nela. Antes o start era recusado e o usuário
+        // ficava sem ajuda nenhuma justamente quando precisava
+        // de guia para ativar o serviço.
+        val accessibilityOn = AssistBridge.isAlive()
         val idBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
         sessionIdHex = idBytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         val token = PairingStore(appCtx).token()
@@ -197,6 +211,7 @@ object AssistSession {
         expiresAtMs = now + AssistPolicy.SESSION_MAX_MS
         lastSeq = 0L
         actionCount = 0
+        commCount = 0
         ackedAtMs = 0L
         timeline.clear()
         lastActionAtMs = now
@@ -219,6 +234,13 @@ object AssistSession {
         // espera é limitada pela expiração de 15 min e avisada
         // em 30 s/90 s (AssistTransparencyPolicy).
         addTimelineEventLocked(now, "Pedido enviado — aguardando o Muse")
+        if (!accessibilityOn) {
+            addTimelineEventLocked(
+                now,
+                "Acessibilidade desligada: posso guiar, mas não " +
+                    "tocar por você"
+            )
+        }
         writeMirror(appCtx)
         return StartResult.Started(sessionIdHex, AssistPolicy.SESSION_MAX_MS)
     }
@@ -275,22 +297,52 @@ object AssistSession {
         if (seq <= lastSeq) {
             return Validation.Err("replayed_seq")
         }
-        if (now - lastActionExecutedAtMs < AssistPolicy.MIN_ACTION_INTERVAL_MS) {
-            return Validation.Err("action_blocked", "rate_limited")
-        }
-        if (actionCount >= AssistPolicy.MAX_ACTIONS_PER_SESSION) {
-            return Validation.Err("action_blocked", "max_actions_reached")
+        // Comunicação não é ação na tela (causa raiz do
+        // action_blocked de 2026-12-21): feedback, fala, guia e
+        // fim NÃO entram no rate limit de 1 ação/2 s nem no teto
+        // de ações. Naquela noite o Muse mandou info → speak →
+        // settings em sequência rápida; speak e settings caíram
+        // em rate_limited e o failed logo após o needs_tap
+        // também — a devolutiva final nunca chegou e a sessão
+        // ficou aberta sem fechamento. Devolutiva é exibição e
+        // fala é orientação: nunca bloqueadas por ritmo de ação.
+        // Teto próprio generoso contra spam de notificação.
+        val action0 = cmd.optString("cmd", "")
+        val isComm = action0 in COMM_ACTIONS
+        if (isComm) {
+            if (commCount >= MAX_COMM_PER_SESSION) {
+                return Validation.Err(
+                    "action_blocked", "max_comm_reached"
+                )
+            }
+        } else {
+            if (now - lastActionExecutedAtMs <
+                AssistPolicy.MIN_ACTION_INTERVAL_MS
+            ) {
+                return Validation.Err("action_blocked", "rate_limited")
+            }
+            if (actionCount >= AssistPolicy.MAX_ACTIONS_PER_SESSION) {
+                return Validation.Err(
+                    "action_blocked", "max_actions_reached"
+                )
+            }
         }
         lastSeq = seq
-        actionCount++
+        if (isComm) {
+            commCount++
+        } else {
+            actionCount++
+            lastActionExecutedAtMs = now
+        }
         lastActionAtMs = now
-        lastActionExecutedAtMs = now
         // Primeiro comando validado também confirma recebimento
         // do assist-start (cliente antigo sem ack): para o
         // reenvio, começa o idle e entra na linha do tempo.
         markAckedLocked(now)
-        val action = cmd.optString("cmd", "")
-        if (action != "assist_feedback" && action != "assist_end") {
+        val action = action0
+        if (action != "assist_feedback" && action != "assist_end" &&
+            action != "assist_guide"
+        ) {
             addTimelineEventLocked(
                 now, AssistTransparencyPolicy.actionEventText(action)
             )
@@ -359,6 +411,14 @@ object AssistSession {
         mainHandler.postDelayed(idleRunnable, AssistPolicy.IDLE_TIMEOUT_MS)
         appContext?.let { writeMirror(it) }
         return Validation.Ok
+    }
+
+    /** Fato do modo guiado na linha do tempo. */
+    @Synchronized
+    fun recordGuideEvent(text: String) {
+        if (!active) return
+        addTimelineEventLocked(System.currentTimeMillis(), text)
+        appContext?.let { writeMirror(it) }
     }
 
     /** Muse entrou na sala / canal pronto durante a espera:
