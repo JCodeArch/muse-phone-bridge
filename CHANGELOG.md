@@ -1,5 +1,26 @@
 # Changelog
 
+## Não lançado — barra de navegação animada (2026-12-23)
+
+- Pedido do Jonathas com referência visual: barra escura
+  arredondada, item ativo em círculo elevado que desliza com
+  animação, recorte/curva (notch) na barra acompanhando o
+  círculo, ícones inativos em cinza claro.
+- Adaptada às 5 abas (Início/Chave/Arquivos/Drive/Ajuda) e à
+  paleta: círculo roxo #7E57C2 com ícone branco; barra em roxo
+  bem escuro #241A33 (o preto da referência, sem sair da
+  paleta lavanda/roxo). Círculo de 48dp para o notch caber
+  entre vizinhos com 5 itens.
+- Desenho em `AnimatedNavBarView` (Path + círculo por quadro,
+  leve); geometria pura em `NavBarGeometry` (posição contínua,
+  centro, notch limitado às bordas, elevação do ícone,
+  interpolação de cor). Botões continuam views reais por cima:
+  toque em altura total, contentDescription, estado
+  selecionado, rótulo mantido. Animação de 350ms cancelável;
+  ícone ativo sobe para o círculo clareando cinza→branco.
+- Prova: `test_nav_bar.py` 37/37, suíte completa verde. Só o
+  aparelho prova o visual (deslize, notch, contraste).
+
 ## Não lançado — abrir app por nome/pacote (2026-12-23)
 
 - Sintoma: `open com.shopee.br` retornou

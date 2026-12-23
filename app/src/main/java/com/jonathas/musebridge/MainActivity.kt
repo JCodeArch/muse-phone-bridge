@@ -1545,11 +1545,11 @@ class MainActivity : AppCompatActivity() {
             R.id.sectionHelp
         )
         val tabs = listOf(
-            Pair(R.id.tabStatusIcon, R.id.tabStatusLabel),
-            Pair(R.id.tabKeyIcon, R.id.tabKeyLabel),
-            Pair(R.id.tabFilesIcon, R.id.tabFilesLabel),
-            Pair(R.id.tabDriveIcon, R.id.tabDriveLabel),
-            Pair(R.id.tabHelpIcon, R.id.tabHelpLabel)
+            Triple(R.id.tabStatus, R.id.tabStatusIcon, R.id.tabStatusLabel),
+            Triple(R.id.tabKey, R.id.tabKeyIcon, R.id.tabKeyLabel),
+            Triple(R.id.tabFiles, R.id.tabFilesIcon, R.id.tabFilesLabel),
+            Triple(R.id.tabDrive, R.id.tabDriveIcon, R.id.tabDriveLabel),
+            Triple(R.id.tabHelp, R.id.tabHelpIcon, R.id.tabHelpLabel)
         )
         sections.forEachIndexed { i, id ->
             val view = findViewById<android.view.View>(id)
@@ -1563,21 +1563,65 @@ class MainActivity : AppCompatActivity() {
                 view.visibility = android.view.View.GONE
             }
         }
-        tabs.forEachIndexed { i, (iconId, labelId) ->
-            val selected = i == index
-            val color = android.graphics.Color.parseColor(
-                if (selected) "#7E57C2" else "#9A94A8"
-            )
-            findViewById<android.widget.ImageView>(iconId).setColorFilter(color)
-            findViewById<TextView>(labelId).setTextColor(color)
+        tabs.forEachIndexed { i, (tabId, _, _) ->
+            findViewById<android.view.View>(tabId).isSelected = i == index
+        }
+        animateNavBarTo(index)
+    }
+
+    // Barra de navegação animada (referência do Jonathas,
+    // 2026-12-23): o círculo roxo desliza até a aba, o recorte
+    // (notch) acompanha e o ícone ativo sobe para dentro do
+    // círculo, clareando de cinza para branco; o antigo desce.
+    private var navPosition = 0f
+    private var navAnimator: android.animation.ValueAnimator? = null
+
+    private fun animateNavBarTo(index: Int) {
+        navAnimator?.cancel()
+        val from = navPosition
+        val to = index.toFloat()
+        if (from == to) {
+            applyNavPosition(to)
+            return
+        }
+        navAnimator = android.animation.ValueAnimator.ofFloat(from, to).apply {
+            duration = NavBarGeometry.ANIMATION_MS
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { applyNavPosition(it.animatedValue as Float) }
+            start()
         }
     }
 
-    private fun bounceTab(iconId: Int) {
-        val icon = findViewById<android.widget.ImageView>(iconId)
-        icon.animate().scaleX(1.25f).scaleY(1.25f).setDuration(120).withEndAction {
-            icon.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-        }.start()
+    private fun applyNavPosition(position: Float) {
+        navPosition = NavBarGeometry.clampPosition(position)
+        findViewById<AnimatedNavBarView>(R.id.navBarBackground)
+            ?.position = navPosition
+        val tabs = listOf(
+            Pair(R.id.tabStatusIcon, R.id.tabStatusLabel),
+            Pair(R.id.tabKeyIcon, R.id.tabKeyLabel),
+            Pair(R.id.tabFilesIcon, R.id.tabFilesLabel),
+            Pair(R.id.tabDriveIcon, R.id.tabDriveLabel),
+            Pair(R.id.tabHelpIcon, R.id.tabHelpLabel)
+        )
+        val density = resources.displayMetrics.density
+        val inactive = android.graphics.Color.parseColor("#B8B2C4")
+        tabs.forEachIndexed { i, (iconId, labelId) ->
+            val elevation = NavBarGeometry.elevation(navPosition, i)
+            val icon = findViewById<android.widget.ImageView>(iconId)
+            icon.translationY = -NavBarGeometry.ICON_LIFT_DP * density * elevation
+            icon.setColorFilter(
+                NavBarGeometry.lerpColor(
+                    inactive, android.graphics.Color.WHITE, elevation
+                )
+            )
+            findViewById<TextView>(labelId).setTextColor(
+                NavBarGeometry.lerpColor(
+                    inactive,
+                    android.graphics.Color.parseColor("#EDE7F6"),
+                    elevation
+                )
+            )
+        }
     }
 
     private fun showMenu(anchor: ImageButton) {
@@ -1851,11 +1895,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.menuButton).setOnClickListener {
             showMenu(it as ImageButton)
         }
-        findViewById<android.view.View>(R.id.tabStatus).setOnClickListener { showSection(0); bounceTab(R.id.tabStatusIcon) }
-        findViewById<android.view.View>(R.id.tabKey).setOnClickListener { showSection(1); bounceTab(R.id.tabKeyIcon) }
-        findViewById<android.view.View>(R.id.tabFiles).setOnClickListener { showSection(2); bounceTab(R.id.tabFilesIcon) }
-        findViewById<android.view.View>(R.id.tabDrive).setOnClickListener { showSection(3); bounceTab(R.id.tabDriveIcon) }
-        findViewById<android.view.View>(R.id.tabHelp).setOnClickListener { showSection(4); bounceTab(R.id.tabHelpIcon) }
+        findViewById<android.view.View>(R.id.tabStatus).setOnClickListener { showSection(0) }
+        findViewById<android.view.View>(R.id.tabKey).setOnClickListener { showSection(1) }
+        findViewById<android.view.View>(R.id.tabFiles).setOnClickListener { showSection(2) }
+        findViewById<android.view.View>(R.id.tabDrive).setOnClickListener { showSection(3) }
+        findViewById<android.view.View>(R.id.tabHelp).setOnClickListener { showSection(4) }
         findViewById<Button>(R.id.driveConnectButton).setOnClickListener {
             if (DriveAccount.signedInAccount(this) != null) {
                 DriveAccount.signOut(this)

@@ -908,3 +908,17 @@ aparelho:
   celular + erro `app_not_found` no cliente, sem silêncio.
 - [ ] Nome ambíguo: pergunta em vez de abrir o app errado.
 - [ ] App de banco pelo nome: recusado por segurança, falado.
+
+## 29. Barra de navegação animada (2026-12-23)
+
+- [ ] Tocar cada aba: círculo roxo desliza suave até ela, o
+  recorte (notch) acompanha, ícone ativo sobe para dentro do
+  círculo em branco; inativos em cinza claro na barra escura.
+- [ ] Primeira e última aba: recorte não sai da barra nem
+  corta o círculo.
+- [ ] Toques rápidos entre abas distantes: animação não trava
+  nem fica no meio; aba certa selecionada no fim.
+- [ ] Rótulos legíveis, layout compacto sem rolagem nova,
+  barra não cobre conteúdo nem a navegação do sistema.
+- [ ] TalkBack: cada aba anunciada pelo nome e como
+  selecionada quando ativa.
