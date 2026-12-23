@@ -80,6 +80,13 @@ class RelayService : Service() {
          *  corrige não é o intervalo, é a unicidade do agendamento
          *  (ver scheduleExpiryChecker). */
         const val EXPIRY_CHECK_MS = 60_000L
+        /** Tempo de conexão estável para zerar o backoff de
+         *  reconexão (2026-12-23): hello-ok sozinho não prova
+         *  estabilidade — socket que conecta e cai zerava o
+         *  backoff e reconectava a cada 5 s em loop, gerando uma
+         *  época E2E nova por ciclo. 60 s cobre dois ciclos de
+         *  ping (25 s) com pong, prova real de caminho vivo. */
+        const val RECONNECT_STABLE_RESET_MS = 60_000L
         /** Varredura da fila de saída (P0-4): de quanto em quanto
          *  tempo as entradas vencidas são expiradas e registradas
          *  enquanto a fila não estiver vazia. 15 s é metade do
@@ -650,12 +657,50 @@ class RelayService : Service() {
     // os campos + post/remove no Handler, nunca I/O nem callback.
     private val reconnectLock = Any()
     private var reconnectAttempt = 0
+    // Reset do backoff só após conexão ESTÁVEL (2026-12-23): antes
+    // o hello-ok zerava reconnectAttempt, então um socket que
+    // conectava e caía em seguida reconectava a cada 5 s para
+    // sempre — cada ciclo um CryptoChannel novo, uma época E2E
+    // nova e um re-handshake no Muse (dezenas em sequência).
+    // Agora o reset é agendado para 60 s depois do "connected" e
+    // cancelado se o socket cair antes: flapping mantém o backoff
+    // crescendo até o teto de 30 s, e só conexão que dura zera.
+    // Reconectar manual e volta de rede continuam zerando na hora
+    // (quem pede sabe que o caminho mudou).
+    private var reconnectStableResetRunnable: Runnable? = null
 
     private fun cancelScheduledReconnect(resetAttempt: Boolean = false) {
         synchronized(reconnectLock) {
             reconnectRunnable?.let { handler.removeCallbacks(it) }
             reconnectRunnable = null
             if (resetAttempt) reconnectAttempt = 0
+        }
+    }
+
+    private fun scheduleReconnectBackoffReset(client: RelayClient?) {
+        synchronized(reconnectLock) {
+            reconnectStableResetRunnable?.let {
+                handler.removeCallbacks(it)
+            }
+            val runnable = Runnable {
+                synchronized(reconnectLock) {
+                    if (relayClient === client && serverConnected) {
+                        reconnectAttempt = 0
+                    }
+                    reconnectStableResetRunnable = null
+                }
+            }
+            reconnectStableResetRunnable = runnable
+            handler.postDelayed(runnable, RECONNECT_STABLE_RESET_MS)
+        }
+    }
+
+    private fun cancelReconnectBackoffReset() {
+        synchronized(reconnectLock) {
+            reconnectStableResetRunnable?.let {
+                handler.removeCallbacks(it)
+            }
+            reconnectStableResetRunnable = null
         }
     }
 
@@ -1741,8 +1786,14 @@ class RelayService : Service() {
                 when {
                     status == "connected" -> {
                         // A conexão voltou: um reconnect agendado não
-                        // pode derrubá-la depois.
-                        cancelScheduledReconnect(resetAttempt = true)
+                        // pode derrubá-la depois. O backoff NÃO zera
+                        // aqui (2026-12-23): hello-ok não é
+                        // estabilidade; o reset espera 60 s de
+                        // conexão viva (scheduleReconnectBackoffReset)
+                        // para flapping não reconectar a cada 5 s
+                        // em loop gerando época E2E nova por ciclo.
+                        cancelScheduledReconnect()
+                        scheduleReconnectBackoffReset(clientRef)
                         connecting = false
                         serverConnected = true
                         if (!wasServerConnected) {
@@ -1752,6 +1803,10 @@ class RelayService : Service() {
                         updateConnectionStatus()
                     }
                     status.startsWith("disconnected") || status == "closed" -> {
+                        // Caiu antes de estabilizar: o reset do
+                        // backoff agendado no "connected" não pode
+                        // zerar a contagem de um socket morto.
+                        cancelReconnectBackoffReset()
                         if (wasServerConnected) {
                             // Registra a razão quando o status traz
                             // detalhe ("disconnected: <razão>", ex.:

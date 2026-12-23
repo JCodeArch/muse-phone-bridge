@@ -1,5 +1,22 @@
 # Changelog
 
+## Não lançado — loop de re-handshake E2E (2026-12-23)
+
+- Causa: o backoff de reconexão do app era zerado no hello-ok,
+  então socket que conectava e caía em seguida reconectava a
+  cada 5 s para sempre — cada ciclo um CryptoChannel novo, uma
+  época E2E nova e um re-handshake no cliente Muse (dezenas em
+  sequência após o ack da sessão da lanterna; antes, timeout na
+  troca de chaves com o socket morrendo no handshake).
+- App: o reset do backoff só acontece após 60 s de conexão
+  estável; queda antes disso cancela o reset e o backoff segue
+  crescendo até o teto de 30 s. Reconectar manual e volta de
+  rede continuam zerando na hora.
+- Cliente: tempestade de épocas novas (>6 em 60 s) falha rápido
+  com a causa dita ("telefone reconectando em loop"), em vez de
+  aceitar e reenviar sem limite mascarando o loop. Retry da
+  mesma época não conta.
+
 ## Não lançado — posição do cartão do guia pelo indicador
 
 - Indicador do alvo vira círculo pulsante (pedido

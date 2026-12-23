@@ -154,6 +154,18 @@ INBOUND_TIMEOUT_S = 75.0
 # Fatia máxima de cada recv bloqueante: curta o bastante para checar
 # silêncio/deadline sem depender do timeout do socket inteiro.
 RECV_SLICE_S = 5.0
+# Tempestade de re-handshake (2026-12-23): época nova do telefone
+# só nasce quando o app reconecta (CryptoChannel novo a cada
+# connect()). Uma reconexão legítima no meio da sessão é rara;
+# dezenas em sequência é o telefone em loop de reconexão (socket
+# conectando e caindo), e aceitar+reenviar sem limite mascarava o
+# loop por minutos, com comandos se perdendo a cada troca de
+# época. Acima do teto na janela, falhar rápido com a causa dita:
+# o chamador reconecta uma vez, limpo, em vez de girar no loop.
+# Retry da MESMA época (duplicate) não conta: é convergência
+# legítima do P1-3, não época nova.
+REHANDSHAKE_STORM_MAX = 6
+REHANDSHAKE_STORM_WINDOW_S = 60.0
 # Espera máxima pelo fim da thread de heartbeat no close().
 HEARTBEAT_JOIN_TIMEOUT_S = 2.0
 
@@ -741,6 +753,7 @@ class RelayConnection:
         self._dead_reason = None  # primeira causa de morte vence
         self._closed = False
         self._recv_active = 0
+        self._rehandshake_times = []  # épocas novas recentes (storm)
         self._last_inbound = time.monotonic()
 
     # -- ciclo de vida ------------------------------------------------
@@ -1242,6 +1255,27 @@ class RelayConnection:
                               "época do telefone (retry); reenviando "
                               "a minha troca.", flush=True)
                     else:
+                        # Tempestade de épocas novas = telefone em
+                        # loop de reconexão (2026-12-23): falhar
+                        # rápido com a causa, em vez de aceitar e
+                        # reenviar dezenas de vezes mascarando o
+                        # loop. Ver REHANDSHAKE_STORM_*.
+                        agora = time.monotonic()
+                        self._rehandshake_times = [
+                            t for t in self._rehandshake_times
+                            if agora - t < REHANDSHAKE_STORM_WINDOW_S]
+                        self._rehandshake_times.append(agora)
+                        if len(self._rehandshake_times) > \
+                                REHANDSHAKE_STORM_MAX:
+                            reason = self._mark_dead(
+                                "telefone reconectando em loop "
+                                "(%d trocas de chaves novas em "
+                                "%d s); conexão encerrada para "
+                                "não girar no loop — reconecte "
+                                "uma vez, limpo"
+                                % (len(self._rehandshake_times),
+                                   int(REHANDSHAKE_STORM_WINDOW_S)))
+                            raise RelayClosedError(reason)
                         print("re-handshake E2E: nova troca de chaves "
                               "do telefone; reenviando a minha.",
                               flush=True)

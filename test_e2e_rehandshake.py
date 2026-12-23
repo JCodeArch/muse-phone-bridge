@@ -29,8 +29,8 @@ import json
 import sys
 from contextlib import redirect_stdout
 
-from muse_relay_e2e import (E2EChannel, RelayConnection, auth_key, b64d,
-                             b64e)
+from muse_relay_e2e import (E2EChannel, RelayClosedError,
+                             RelayConnection, auth_key, b64d, b64e)
 
 TOKEN = "token-de-teste-re-handshake"
 
@@ -190,6 +190,31 @@ def main():
     except RuntimeError as e:
         ok &= check("4. HMAC inválido na troca de chaves é recusado",
                     "recusada (hmac)" in str(e), str(e))
+
+    # --- Caso 5: tempestade de épocas novas (2026-12-23). Telefone
+    # em loop de reconexão gera época nova a cada ciclo; o cliente
+    # aceita as primeiras (reconexão legítima) e falha rápido com
+    # a causa acima do teto, em vez de reenviar dezenas de vezes.
+    # Casos 1+2 já contaram 2 épocas novas nesta conexão.
+    storm_raised = None
+    for i in range(6):
+        phone = E2EChannel("phone")
+        if not phone.complete_key_exchange(muse_ke, auth_key(TOKEN)):
+            print("FAIL 5. telefone não completou a época %d" % i)
+            return 1
+        fake.incoming.append(phone_key_exchange_frame(phone))
+        fake.incoming.append(phone_encrypted_frame(
+            phone, {"cmd": "storm", "n": i}))
+        try:
+            with redirect_stdout(io.StringIO()):
+                muse.recv_obj()
+        except RelayClosedError as e:
+            storm_raised = str(e)
+            break
+    ok &= check("5. tempestade de re-handshake falha rápido com causa",
+                storm_raised is not None
+                and "reconectando em loop" in storm_raised,
+                "erro=%r" % (storm_raised,))
 
     print("RESULTADO:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

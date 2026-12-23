@@ -830,3 +830,21 @@ aparelho:
       pulsando (expande/contrai) sobre o item, com ponto
       central pequeno — não bolinha preenchida; toque passa
       direto. — ⏳
+
+## 24. Loop de re-handshake E2E (2026-12-23)
+
+> Após ack da sessão da lanterna, dezenas de "nova troca de
+> chaves do telefone" sem parar; antes, timeout na troca de
+> chaves. Causa: backoff de reconexão zerado no hello-ok —
+> socket conectando e caindo reconectava a cada 5 s, época E2E
+> nova por ciclo.
+
+- [ ] **Flapping:** derrubar/voltar a rede em ciclos curtos →
+      intervalos de reconexão crescem (5/10/15... até 30 s),
+      não ficam em 5 s; Histórico mostra as quedas. — ⏳
+- [ ] **Estável zera:** conexão viva por >60 s, depois queda →
+      primeira reconexão volta a 5 s. — ⏳
+- [ ] **Cliente:** tempestade de épocas novas falha rápido com
+      "telefone reconectando em loop", sem dezenas de
+      re-handshakes no log. — ⏳ (automatizado:
+      test_e2e_rehandshake.py caso 5)
