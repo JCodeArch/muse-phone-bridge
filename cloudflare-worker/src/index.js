@@ -4,31 +4,29 @@
 // It never reads file names, paths or contents, and never stores
 // files. No card is needed on Cloudflare's free tier.
 //
-// Security: a room accepts at most ONE peer per role at a time.
-// A second hello with role "muse" is rejected (V-G): without this,
-// a second muse would overwrite the first in the role map and start
-// receiving its replies. A second "phone" hello instead evicts the
-// old phone socket (F-16, newest wins): the phone's legitimate
-// reconnect hellos while its previous socket may still look alive,
-// so refusing it would lock the real phone out of its own room;
-// entering the room already requires the pairing token either way.
-// Superseded sockets can never reclaim a role by ping/blob.
-// Stale-socket caveat, fixed 2026-12-08: if
-// the first muse's socket died without a clean close, the room held
-// it forever (webSocketClose never fires for a half-dead socket) and
-// every legitimate reconnect was refused. Now a muse socket that has
-// been silent for over STALE_MUSE_MS is evicted when a new muse hello
-// arrives. Since P0-3 (2026-12-12) a live muse client sends an
-// application-level {"type":"ping"} every 25 s (handled below: it
-// refreshes lastSeen and gets a pong), so a live muse is never
-// silent anywhere near STALE_MUSE_MS and cannot be evicted by
-// mistake; only the token holder can hello in the first place. The
-// phone does the same ping and uses the pong as its half-open
-// watchdog signal (P0-2). No Worker change was needed for either:
-// ping/pong already existed for presence. (Comment-only change;
-// deploying it is optional and can ride the next real deploy.)
-
-const STALE_MUSE_MS = 60_000; // silence after which a muse socket counts as dead
+// Security: a room accepts at most ONE peer per role at a time,
+// newest wins for BOTH roles (phone since F-16, muse since
+// 2026-12-23): a second hello evicts the previous socket of the
+// same role with 1008 instead of being refused. Entering the room
+// already requires the pairing token, so eviction grants a token
+// holder nothing it does not already have — with the token it
+// could hello as muse into an empty room and command the phone,
+// or evict the phone itself. What refusal DID grant was a lockout
+// of the legitimate owner: until 2026-12-23 a second muse hello
+// was rejected ("muse already connected") unless the first muse
+// had been silent for over 60 s, and that stale check was
+// defeated twice over — a forgotten earlier muse process keeps
+// pinging every 25 s (never silent), and after hibernation the
+// constructor restored lastSeen as "now", so the first hello
+// after each wake always saw a fresh-looking ghost and the
+// rejection repeated for minutes. The newest muse hello is the
+// live client instance; the evicted socket gets 1008
+// "muse replaced" and, via the superseded guard on ping/blob,
+// can never reclaim the role. Two muse processes fighting would
+// evict each other visibly (close reason in the client log)
+// instead of one silently starving. E2E is untouched: blobs stay
+// opaque, the phone re-keys with whichever muse is current, and
+// presence only ever comes from the phone socket.
 //
 // Presence (reconnect notification): the phone also sends a
 // non-secret watch_id in its hello. The token room keeps a presence
@@ -102,7 +100,6 @@ export class RelayRoom {
     this.state = state;
     this.env = env;
     this.sockets = new Map(); // role -> WebSocket
-    this.lastSeen = new Map(); // role -> ms of the last message on that socket
     this.rateBuckets = new Map(); // WebSocket -> {tokens, updatedAt}
     this.watchId = null;
     // After hibernation the DO instance is recreated but its sockets
@@ -114,9 +111,6 @@ export class RelayRoom {
       const att = ws.deserializeAttachment();
       if (att?.role) {
         this.sockets.set(att.role, ws);
-        // Restored sockets count as just seen: only real silence
-        // past STALE_MUSE_MS may evict them.
-        this.lastSeen.set(att.role, Date.now());
         if (att.role === "phone" && validWatchId(att.watchId)) {
           this.watchId = att.watchId;
         }
@@ -258,7 +252,6 @@ export class RelayRoom {
     const role = ws.deserializeAttachment()?.role;
     if (role && this.sockets.get(role) === ws) {
       this.sockets.delete(role);
-      this.lastSeen.delete(role);
       if (role === "muse") this.sendTo("phone", { type: "peer-offline" });
       if (role === "phone") this.updatePresence(false);
     }
@@ -288,27 +281,23 @@ export class RelayRoom {
     try { msg = JSON.parse(raw); } catch { this.rejectSocket(ws, "bad json"); return; }
     if (msg.type === "hello") {
       if (msg.role !== "muse" && msg.role !== "phone") { this.rejectSocket(ws, "bad hello"); return; }
-      // One "muse" per room (V-G): a second muse would overwrite the
-      // first in the role map and hijack its replies. The same socket
-      // re-saying hello (heartbeat re-register) is fine. A muse
-      // socket silent for over STALE_MUSE_MS is dead (its close never
-      // arrived): evict it so a legitimate reconnect is not refused
-      // forever; a live muse is never silent that long.
+      // One "muse" per room, newest wins (2026-12-23): evict the
+      // previous muse socket instead of refusing the new hello.
+      // See the header for why refusal locked the legitimate
+      // owner out (pinging ghost process, hibernation resetting
+      // the silence clock) and why eviction is not a security
+      // regression (room entry already requires the token).
       if (msg.role === "muse" && this.sockets.has("muse") && this.sockets.get("muse") !== ws) {
         const old = this.sockets.get("muse");
-        const silentMs = Date.now() - (this.lastSeen.get("muse") || 0);
-        if (silentMs > STALE_MUSE_MS) {
-          try { old.close(1008, "stale muse evicted"); } catch { /* already gone */ }
-          this.sockets.delete("muse");
-          this.lastSeen.delete("muse");
-        } else {
-          ws.send(JSON.stringify({ type: "error", error: "muse already connected" }));
-          this.rejectSocket(ws, "muse already connected");
-          return;
-        }
+        // Replace in the map before closing the old socket, so its
+        // webSocketClose (whenever it fires) sees it is no longer
+        // current and does not push peer-offline to the phone.
+        this.sockets.set("muse", ws);
+        this.rateBuckets.delete(old);
+        try { old.close(1008, "muse replaced"); } catch { /* already gone */ }
       }
-      // One "phone" per room (F-16), with the opposite discipline
-      // from muse: newest wins, the old socket is evicted. Until
+      // One "phone" per room (F-16), same newest-wins discipline
+      // as muse above: the old socket is evicted. Until
       // now a second phone hello silently overwrote the role map,
       // the old socket stayed open, and its next ping/blob stole
       // the role back (ping/blob re-registered the sender), so two
@@ -319,7 +308,7 @@ export class RelayRoom {
       // stop+start, network switch, process restart) routinely
       // hellos while the previous socket still looks alive to the
       // room — its close may never arrive (half-open zombie) and
-      // its lastSeen may be seconds old. Refusing would lock the
+      // it may have pinged seconds ago. Refusing would lock the
       // real phone out of its own room until a stale window
       // expired, for no security gain: entering the room already
       // requires the pairing token, and a token holder can already
@@ -347,12 +336,17 @@ export class RelayRoom {
       if (msg.role === "phone" && watchId) this.watchId = watchId;
       ws.serializeAttachment({ role: msg.role, watchId });
       this.sockets.set(msg.role, ws);
-      this.lastSeen.set(msg.role, Date.now());
       ws.send(JSON.stringify({ type: "hello-ok" }));
       if (msg.role === "muse") this.sendTo("phone", { type: "peer-online" });
       if (msg.role === "phone") {
         if (this.sockets.has("muse")) {
           ws.send(JSON.stringify({ type: "peer-online" }));
+          // Symmetric notice (2026-12-23): tell muse the phone
+          // (re)entered so a muse waiting in the key-exchange
+          // handshake resends at once instead of polling with
+          // blobs. Harmless to older muse clients, which ignore
+          // presence frames outside the handshake.
+          this.sendTo("muse", { type: "peer-online" });
         }
         // Assist boolean from the phone hello (strict true only;
         // missing/non-boolean from an older app = false). A muse
@@ -375,7 +369,6 @@ export class RelayRoom {
         try { ws.close(1008, "superseded"); } catch { /* already gone */ }
         return;
       }
-      this.lastSeen.set(role, Date.now());
       if (msg.type === "ping") {
         // Heartbeat refreshes the presence record, so a phone that
         // is alive never looks stale. The assist boolean rides

@@ -249,16 +249,15 @@ exatamente estes tipos; qualquer outro fecha o socket com código 1008.
 | `{"type":"hello","role":"phone","device_id":…,"watch_id":…}` | celular → Worker | Entra na sala como `phone`; registra presença. |
 | `{"type":"hello","role":"muse","device_id":…}` | Muse → Worker | Entra na sala como `muse` (um por vez). |
 | `{"type":"hello-ok"}` | Worker → quem deu hello | Hello aceito. |
-| `{"type":"ping"}` / `{"type":"pong"}` | qualquer → Worker → o mesmo | Heartbeat de aplicação: renova `lastSeen` (e a presença, se for o celular) e prova que o caminho de volta está vivo. Não atravessa para o outro peer, não toca o E2E nem conta no rate limit. |
+| `{"type":"ping"}` / `{"type":"pong"}` | qualquer → Worker → o mesmo | Heartbeat de aplicação: renova a presença, se for o celular, e prova que o caminho de volta está vivo. Não atravessa para o outro peer, não toca o E2E nem conta no rate limit. |
 | `{"type":"blob","device_id":…,"data":"<base64>"}` | peer → Worker → outro peer | O envelope E2E (ou a troca de chaves em texto). O Worker repassa `device_id` e `data` sem interpretar; o roteamento é pelo papel do socket, não pelo campo `device_id` do frame. |
 | `{"type":"peer-online"}` | Worker → celular | O Muse entrou na sala. Também vai para o celular que acabou de dar hello se o Muse já estava lá. |
 | `{"type":"peer-offline"}` | Worker → celular / → remetente | O socket do Muse fechou; **ou** resposta a um `blob` cujo destinatário não está na sala (o blob é descartado, nada fica guardado no relay). |
-| `{"type":"error","error":"muse already connected"}` | Worker → Muse | Segundo Muse recusado; em seguida o Worker fecha com 1008. |
 
 Fechamentos 1008 do Worker: JSON inválido (`bad json`), hello com papel
 inválido (`bad hello`), blob antes do hello (`no hello`), tipo
-desconhecido (`unknown type`), segundo Muse (`muse already connected`)
-e despejo do Muse silencioso (`stale muse evicted`).
+desconhecido (`unknown type`) e despejo por newest-wins
+(`muse replaced` / `phone replaced` / `superseded`).
 
 Detalhes que importam:
 
@@ -394,21 +393,19 @@ sempre.
 
 ### Sala e presença no Worker
 
-Por sala, o Worker guarda `role → socket` e `role → lastSeen`
+Por sala, o Worker guarda `role → socket`
 (`cloudflare-worker/src/index.js:RelayRoom`):
 
-- **Um Muse por vez.** Segundo hello `muse` com o primeiro vivo é
-  recusado (`error` + fechamento 1008), para não sequestrar as
-  respostas. Exceção: se o socket Muse está silencioso há mais de
-  **60 s** (`STALE_MUSE_MS = 60_000`), ele é considerado morto
-  (half-open cujo fechamento nunca chegou), despejado com 1008
-  `stale muse evicted` e o novo hello é aceito. Como um Muse vivo pinga
-  a cada 25 s, ele nunca fica silencioso perto disso. O despejo só é
-  avaliado quando um novo hello `muse` chega — não há varredura
-  periódica.
-- **Celular:** um novo hello `phone` simplesmente ocupa o papel
-  (sobrescreve o socket anterior no mapa, sem fechá-lo explicitamente
-  e sem regra de stale).
+- **Um por papel, newest wins (phone desde F-16, muse desde
+  2026-12-23).** Um hello novo despeja o socket anterior do mesmo
+  papel com 1008 (`muse replaced` / `phone replaced`); o despejado
+  nunca retoma o papel por ping/blob (`superseded`). Entrar na sala
+  já exige o token de pareamento, então despejar não dá a um
+  detentor do token nada que ele já não tenha. A recusa antiga do
+  segundo muse (`muse already connected`, com exceção de silêncio
+  >60 s) trancava o dono legítimo: processo muse esquecido pingando
+  a cada 25 s nunca ficava "stale", e a hibernação do DO restaurava
+  o relógio de silêncio a cada wake — recusa repetida por minutos.
 - **Presença:** o registro `watch:<watch_id>` guarda
   `{online, updated_at}`. Hello e ping do celular renovam
   (`online=true`); o fechamento limpo do socket marca `online=false`
@@ -755,7 +752,7 @@ sessão; `upload-start/progress/done/error` e
 | Responsabilidade | Fonte da verdade |
 |---|---|
 | Token, validade, revogação | `PairingStore.kt` (+ UI em `MainActivity.kt`) |
-| Sala, papéis, stale, presença | `cloudflare-worker/src/index.js` (`RelayRoom`, `STALE_MUSE_MS`, `PRESENCE_MAX_AGE_MS`) |
+| Sala, papéis, presença | `cloudflare-worker/src/index.js` (`RelayRoom`, `PRESENCE_MAX_AGE_MS`) |
 | Transporte do celular (socket, ping, half-open) | `RelayClient.kt` + `RelayWatchdog.kt` |
 | Transporte do Muse (heartbeat, morte rápida) | `muse_relay_e2e.py:RelayConnection` |
 | Criptografia E2E v2 | `CryptoChannel.kt` ≡ `muse_relay_e2e.py:E2EChannel` |
@@ -821,9 +818,10 @@ afirmam.
    o Muse só descobre no próximo blob (resposta `peer-offline`) ou por
    silêncio/watchdog. O `PeerOfflineError` do cliente Python depende
    disso.
-7. **Segundo celular sobrescreve o primeiro.** A regra "um por vez" com
-   despejo por stale vale só para o papel `muse`; um hello `phone` novo
-   toma o papel sem fechar o socket anterior explicitamente.
+7. **Newest wins nos dois papéis.** Um hello novo (`phone` ou `muse`)
+   despeja o socket anterior do mesmo papel com 1008; dois processos
+   do mesmo papel brigando se despejam visivelmente, nunca um
+   tranca o outro em silêncio.
 8. **`send` carrega o arquivo inteiro em memória** (lista de chunks
    base64 em `RelayService:sendFile`) e não tem timeout total: com o
    canal "pronto" mas acks nunca chegando, ele reenvia a janela a cada

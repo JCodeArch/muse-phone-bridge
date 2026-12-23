@@ -1,5 +1,71 @@
 # Changelog
 
+## Não lançado — aviso "envie a chave nova" (2026-12-23)
+
+- Pedido do Jonathas: "Não tem como avisar que e necessário o
+  envio da chave para entrar na sala?" A chave tinha mudado, o
+  Muse tentava a antiga (sala errada) e as sessões falhavam
+  em silêncio enquanto ele aguardava.
+- Revogar/trocar a chave mostra na hora "Chave nova gerada —
+  envie esta chave para o Muse no chat para ele conseguir
+  conectar", com Copiar/Compartilhar (só por toque explícito;
+  valor nunca em log/notificação).
+- Sessão aguardando Muse sem ack há 30 s+: dica na aba Ajuda
+  com atalho para copiar a chave atual, e o aviso de espera
+  (linha do tempo + notificação) carrega a mesma dica, sem o
+  valor da chave. Some no ack/fim da sessão.
+- Aba Chave explica permanentemente que cada troca exige
+  reenviar a chave nova no chat; botão compartilhar novo.
+- Prova: `test_key_notice.py` 26/26, suíte completa verde.
+
+## Não lançado — celular flapando durante o handshake (2026-12-23)
+
+- Sintoma: 3 solicitações seguidas sem atendimento, toda conexão
+  do Muse falhando com "phone saiu da sala durante o handshake"
+  logo após o deploy newest-wins. Presença provou o celular
+  flapando (online → offline ~90 s → online), não morto: o app
+  estava fora da sala (reconectando/suspenso) no instante em que
+  o Muse entrava. Reproduzido em sala descartável: celular
+  estável 20/20 OK; celular flapando + fantasma 11/20, com o
+  erro exato em 8.
+- Causa: o Worker responde peer-offline ao blob sem par, e o
+  cliente tratava o primeiro peer-offline como fatal, mesmo com
+  deadline de sobra e o celular voltando segundos depois. O
+  deploy newest-wins não derruba o phone (provado no hardening
+  e no estresse); ele só expôs o próximo elo fraco.
+- Cliente: peer-offline no handshake vira fato transitório —
+  espera dentro do deadline, reenvia a troca de chaves a cada
+  3 s e na hora ao ver peer-online; só o deadline vencido
+  falha, dizendo se o celular nunca entrou.
+- Worker: phone (re)entrando avisa peer-online também ao muse
+  (antes só o phone era avisado), para o reenvio ser imediato.
+- Prova: `test_handshake_phone_flap.py`, hardening seção
+  "phone-join" (76/76), suíte completa verde. Só Worker +
+  cliente: nenhuma build do app.
+
+## Não lançado — conexão fantasma do Muse no relay (2026-12-23)
+
+- Sintoma: sessões iniciadas no app, mas toda conexão nova do
+  Muse recusada pelo Worker com "muse already connected" por
+  minutos — uma conexão anterior presa na sala.
+- Causa dupla: a recusa só cedia após 60 s de silêncio do muse
+  antigo, mas (a) um processo muse esquecido pinga a cada 25 s e
+  nunca fica silencioso, e (b) após hibernação do Durable Object
+  o construtor restaurava o relógio de silêncio como "agora",
+  então o primeiro hello após cada wake sempre via um fantasma
+  "fresco" e a recusa se repetia.
+- Worker: lado muse vira newest-wins, igual ao phone (F-16) —
+  hello novo despeja o socket muse anterior com 1008
+  "muse replaced", sem peer-offline para o celular, presença e
+  assist intactos, despejado nunca retoma o papel. Entrar na
+  sala já exige o token, então despejar não abre brecha; E2E
+  intocado. `lastSeen`/`STALE_MUSE_MS` removidos.
+- Cliente: "muse replaced" entra nas razões conhecidas do relay
+  (razões antigas mantidas para Worker pré-deploy).
+- Prova: `node test_worker_hardening.mjs` 71/71, incluindo
+  fantasma pingando, hibernação e presença intacta. Só Worker +
+  cliente: nenhuma build do app.
+
 ## Não lançado — loop de re-handshake E2E (2026-12-23)
 
 - Causa: o backoff de reconexão do app era zerado no hello-ok,

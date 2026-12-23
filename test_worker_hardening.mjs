@@ -117,18 +117,13 @@ const TOKEN = "tokenteste123";
   check("normal: blob phone->muse", muse.ws.lastOfType("blob")?.data === "xyz");
   await tick();
   check("normal: presença online após hello/ping", (await presence(env, WATCH)) === true);
-  // segundo muse vivo recusado (comportamento anterior preservado)
+  // segundo muse: newest wins (2026-12-23), sem espera de stale
   const muse2 = await connect(env, TOKEN);
   await hello(muse2.room, muse2.ws, "muse");
-  check("normal: segundo muse recusado com erro",
-    muse2.ws.lastOfType("error")?.error === "muse already connected" &&
-    muse2.ws.closed?.[0] === 1008);
-  // muse stale despejado
-  muse.room.lastSeen.set("muse", Date.now() - 61_000);
-  const muse3 = await connect(env, TOKEN);
-  await hello(muse3.room, muse3.ws, "muse");
-  check("normal: muse stale despejado, novo entra",
-    !!muse3.ws.lastOfType("hello-ok") && muse.ws.closed?.[1] === "stale muse evicted");
+  check("normal: segundo muse entra (newest wins)",
+    !!muse2.ws.lastOfType("hello-ok") && !muse2.ws.closed);
+  check("normal: muse antigo despejado 1008 muse replaced",
+    muse.ws.closed?.[0] === 1008 && muse.ws.closed?.[1] === "muse replaced");
   // phone fecha limpo: presença offline
   await phone.room.webSocketClose(phone.ws);
   await tick();
@@ -419,6 +414,115 @@ async function presenceFull(env, watchId) {
   p = await presenceFull(env4, WATCH);
   check("assist: phone sem watch_id não sinaliza presença",
     p.online === false && p.assist === false, JSON.stringify(p));
+}
+
+
+// ---------- muse fantasma: newest wins (2026-12-23) ----------
+// Sintoma: sessões iniciadas no app, mas toda conexão nova do Muse
+// recusada com "muse already connected" por minutos. Duas causas:
+// processo muse esquecido pingando a cada 25 s (nunca "stale") e
+// hibernação restaurando lastSeen=now a cada wake do DO. Correção:
+// hello novo de muse despeja o anterior, igual ao phone (F-16).
+{
+  const env = makeEnv();
+  const phone = await connect(env, TOKEN);
+  await hello(phone.room, phone.ws, "phone",
+    { watch_id: WATCH, assist_active: true });
+  const ghost = await connect(env, TOKEN);
+  await hello(ghost.room, ghost.ws, "muse");
+  // Fantasma vivo: pingando (lastSeen sempre fresco no desenho antigo)
+  await send(ghost.room, ghost.ws, { type: "ping" });
+  await send(ghost.room, ghost.ws, { type: "ping" });
+  const peerOfflineBefore = phone.ws.countOfType("peer-offline");
+  const muse = await connect(env, TOKEN);
+  await hello(muse.room, muse.ws, "muse");
+  check("fantasma: muse novo entra mesmo com fantasma pingando",
+    !!muse.ws.lastOfType("hello-ok") && !muse.ws.closed);
+  check("fantasma: fantasma despejado 1008 muse replaced",
+    ghost.ws.closed?.[0] === 1008 && ghost.ws.closed?.[1] === "muse replaced");
+  check("fantasma: phone não recebe peer-offline na troca",
+    phone.ws.countOfType("peer-offline") === peerOfflineBefore);
+  check("fantasma: phone avisado peer-online do muse novo",
+    phone.ws.countOfType("peer-online") >= 2);
+  await tick();
+  const p = await presenceFull(env, WATCH);
+  check("fantasma: presença/assist intactos após a troca",
+    p.online === true && p.assist === true, JSON.stringify(p));
+  // Blobs fluem só pelo muse atual, nos dois sentidos
+  await send(muse.room, muse.ws, { type: "blob", device_id: TOKEN, data: "cmd" });
+  check("fantasma: blob do muse novo chega ao phone",
+    phone.ws.lastOfType("blob")?.data === "cmd");
+  await send(phone.room, phone.ws, { type: "blob", device_id: TOKEN, data: "resp" });
+  check("fantasma: resposta do phone vai ao muse novo, não ao fantasma",
+    muse.ws.lastOfType("blob")?.data === "resp" &&
+    ghost.ws.lastOfType("blob")?.data !== "resp");
+  // Fantasma despejado não retoma o papel por ping nem por blob
+  const pongsBefore = ghost.ws.countOfType("pong");
+  await send(ghost.room, ghost.ws, { type: "ping" });
+  check("fantasma: ping do despejado sem pong (superseded)",
+    ghost.ws.countOfType("pong") === pongsBefore &&
+    ghost.ws.closed?.[1] === "superseded");
+  await send(ghost.room, ghost.ws, { type: "blob", device_id: TOKEN, data: "fake" });
+  check("fantasma: blob do despejado não é entregue",
+    phone.ws.lastOfType("blob")?.data !== "fake");
+  // Close tardio do fantasma não derruba o muse atual nem avisa offline
+  await ghost.room.webSocketClose(ghost.ws);
+  check("fantasma: close tardio não gera peer-offline",
+    phone.ws.countOfType("peer-offline") === peerOfflineBefore);
+  await send(muse.room, muse.ws, { type: "ping" });
+  check("fantasma: muse atual segue com pong", !!muse.ws.lastOfType("pong"));
+  // Mesmo socket re-hello (heartbeat re-register) não se despeja
+  await hello(muse.room, muse.ws, "muse");
+  check("fantasma: re-hello do mesmo socket não despeja a si mesmo",
+    !muse.ws.closed && muse.ws.countOfType("hello-ok") === 2);
+  // Queda limpa do muse atual avisa peer-offline uma vez
+  await muse.room.webSocketClose(muse.ws);
+  check("fantasma: queda do muse atual gera peer-offline",
+    phone.ws.countOfType("peer-offline") === peerOfflineBefore + 1);
+  // Hibernação: DO recriado com sockets restaurados; hello novo
+  // despeja o muse restaurado sem depender de relógio de silêncio
+  const env2 = makeEnv();
+  const ph2 = await connect(env2, TOKEN);
+  await hello(ph2.room, ph2.ws, "phone", { watch_id: WATCH });
+  const oldMuse = await connect(env2, TOKEN);
+  await hello(oldMuse.room, oldMuse.ws, "muse");
+  const state2 = {
+    storage: ph2.room.state.storage,
+    getWebSockets: () => [ph2.ws, oldMuse.ws],
+    acceptWebSocket(ws) { this.accepted = ws; },
+    waitUntil() {},
+  };
+  const room2 = new RelayRoom(state2, env2);
+  const fresh = new FakeWS();
+  await hello(room2, fresh, "muse");
+  check("fantasma: após hibernação, muse novo despeja o restaurado",
+    !!fresh.lastOfType("hello-ok") &&
+    oldMuse.ws.closed?.[1] === "muse replaced");
+  await send(room2, fresh, { type: "blob", device_id: TOKEN, data: "pos-hibernacao" });
+  check("fantasma: phone restaurado recebe blob do muse novo",
+    ph2.ws.lastOfType("blob")?.data === "pos-hibernacao");
+  // Celular (re)entrando avisa o muse (2026-12-23): muse esperando
+  // no handshake reenvia a troca de chaves na hora, sem polling.
+  const env3 = makeEnv();
+  const mu3 = await connect(env3, TOKEN);
+  await hello(mu3.room, mu3.ws, "muse");
+  check("phone-join: muse sozinho não recebe peer-online",
+    mu3.ws.countOfType("peer-online") === 0);
+  const ph3 = await connect(env3, TOKEN);
+  await hello(ph3.room, ph3.ws, "phone", { watch_id: WATCH });
+  check("phone-join: muse recebe peer-online quando o phone entra",
+    mu3.ws.countOfType("peer-online") === 1);
+  check("phone-join: phone recebe peer-online (muse já estava)",
+    ph3.ws.countOfType("peer-online") === 1);
+  // Phone substituído (reconnect) avisa de novo; o despejado não
+  // gera peer-offline para o muse.
+  const ph3b = await connect(env3, TOKEN);
+  await hello(ph3b.room, ph3b.ws, "phone", { watch_id: WATCH });
+  check("phone-join: reconnect do phone avisa peer-online de novo",
+    mu3.ws.countOfType("peer-online") === 2 &&
+    ph3.ws.closed?.[1] === "phone replaced");
+  check("phone-join: despejo do phone velho não avisa peer-offline",
+    mu3.ws.countOfType("peer-offline") === 0);
 }
 
 console.log(`\nRESULTADO: ${failed === 0 ? "PASS" : "FAIL"} (${passed}/${passed + failed} checks)`);

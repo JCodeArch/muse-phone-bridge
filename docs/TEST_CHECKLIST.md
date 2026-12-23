@@ -848,3 +848,53 @@ aparelho:
       "telefone reconectando em loop", sem dezenas de
       re-handshakes no log. — ⏳ (automatizado:
       test_e2e_rehandshake.py caso 5)
+
+## 25. Conexão fantasma do Muse (2026-12-23)
+
+> Toda conexão nova recusada com "muse already connected" por
+> minutos. Correção só no Worker: muse newest-wins, igual ao
+> phone. Sem build do app.
+
+- [ ] **Sessão após fantasma:** com uma conexão muse anterior
+      presa na sala, iniciar sessão no app → Muse conecta de
+      primeira, ack chega, sem recusa repetida. — ⏳
+- [ ] **Sem piscar offline:** durante a troca, o app não mostra
+      o Muse desconectando; presença/assist seguem corretos. — ⏳
+- [ ] **Automatizado:** `node test_worker_hardening.mjs`
+      seção "fantasma" (pingando, hibernação, superseded,
+      close tardio, presença intacta). — ✅ 71/71
+
+## 26. Celular flapando durante o handshake (2026-12-23)
+
+> "phone saiu da sala durante o handshake" 3x seguidas: o app
+> estava fora da sala (reconectando/suspenso) no instante em que
+> o Muse entrava, e o primeiro peer-offline matava o handshake.
+> Correção Worker + cliente, sem build do app.
+
+- [ ] **Sessão com app reconectando:** iniciar sessão logo após
+      abrir o app / trocar de rede → Muse espera o celular
+      voltar dentro do deadline e o ack chega, sem erro imediato.
+      — ⏳
+- [ ] **Automatizado:** `test_handshake_phone_flap.py` (peer-offline
+      transitório, reenvio no peer-online, deadline com causa) e
+      `node test_worker_hardening.mjs` seção "phone-join". — ✅
+
+## 27. Aviso "envie a chave nova" (2026-12-23)
+
+> Chave trocada e não enviada: Muse entra na sala errada e a
+> sessão aguarda em silêncio. App agora avisa na troca, na
+> espera e na aba Chave.
+
+- [ ] **Revogar:** diálogo "Chave nova gerada — envie esta
+      chave para o Muse no chat..." com Copiar/Compartilhar/
+      Depois; copiar cola a chave nova no chat. — ⏳
+- [ ] **Espera 30 s:** sessão sem ack há 30 s → dica amarela
+      na Ajuda ("Se você trocou a chave...") com botão copiar;
+      linha do tempo/notificação com a mesma dica, sem o valor
+      da chave. — ⏳
+- [ ] **Ack some:** Muse conecta/confirma → dica desaparece.
+      — ⏳
+- [ ] **Aba Chave:** explicação permanente + botão
+      compartilhar; chave continua oculta até toque explícito.
+      — ⏳
+- [ ] **Automatizado:** `test_key_notice.py` 26/26. — ✅

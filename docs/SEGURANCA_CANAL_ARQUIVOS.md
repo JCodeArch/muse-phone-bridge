@@ -377,8 +377,10 @@ negar/atrasar serviço.
   F-16) — e responde ao Muse com resultados forjados. MITM completo
   entre os dois também é possível, com um handshake para cada lado.
 - **Replay e reflexão** sem nem usar o token (F-03/F-04).
-- **Negar serviço**: derrubar, atrasar, ocupar o slot `muse` com
-  heartbeat (o legítimo é recusado com "muse already connected"),
+- **Negar serviço**: derrubar, atrasar, ocupar o slot `muse`
+  (desde 2026-12-23 o slot é newest-wins: quem tem o token despeja
+  e é despejado, ninguém tranca o legítimo fora; briga de dois
+  detentores do token se despeja visivelmente),
   inundar o telefone com blobs inválidos que geram audit e linha de
   Histórico a cada um (F-08), ou simplesmente desligar.
 - **O que ele não consegue**: decifrar sessões passadas gravadas
@@ -753,7 +755,7 @@ Nenhum foi corrigido nesta revisão, exceto o F-01, corrigido em
 | F-13 | Baixa | Higiene cripto: KDF de um hash sem HKDF/transcript, nonce GCM aleatório sem rekey, sem zeramento de chaves, par Python reusável ao reconectar no mesmo objeto. | `CryptoChannel`; `muse_relay_e2e:E2EChannel/RelayConnection._reset_for_connect` | Corrigido na Fase B (HKDF/transcript, nonce determinístico, zeramento) |
 | F-14 | Baixa | Drive: `drive_folder_id` não validado; Wi-Fi só conferido no início e "sem rede" não bloqueia; desconectar não revoga concessão OAuth. | `RelayService:uploadToDrive/isMobileDataUploadBlocked`; `DriveAccount:signOut` | Corrigido na Fase B (destino validado, Wi-Fi durante, revogação ao desconectar) |
 | F-15 | Baixa | `watch_id` em prefs comuns, exibido/copiável, presença sondável sem autenticação: padrão online/offline e correlação pelo Worker. | `WatchId`; `MainActivity` (aba Início); `index.js` (`/presence/`) | Mitigado na Fase B (oculto, prefs cifradas com migração, rotação); sondagem sem autenticação segue por desenho do watcher |
-| F-16 | Média | Papel `phone` sem unicidade no Worker (segundo `hello` sobrescreve e recebe os blobs); slot `muse` ocupável por quem tem o token, negando o legítimo. **Parte phone corrigida em 2026-12-13 (Fase A, pendente de deploy): segundo hello despeja o antigo (newest wins, Reconectar nunca trancado), socket despejado não retoma o papel por ping/blob; prova `test_worker_hardening.mjs`. Slot muse segue risco aceito.** | `cloudflare-worker/src/index.js:webSocketMessage` | Defeito (phone, corrigido pendente de deploy) / risco aceito (muse) |
+| F-16 | Média | Papel `phone` sem unicidade no Worker (segundo `hello` sobrescreve e recebe os blobs); slot `muse` ocupável por quem tem o token, negando o legítimo. **Parte phone corrigida em 2026-12-13 (Fase A, pendente de deploy): segundo hello despeja o antigo (newest wins, Reconectar nunca trancado), socket despejado não retoma o papel por ping/blob; prova `test_worker_hardening.mjs`. Slot muse virou newest-wins em 2026-12-23 (a recusa com stale trancava o legítimo: fantasma pingando + hibernação zerando o relógio de silêncio); prova na seção "fantasma" do mesmo teste.** | `cloudflare-worker/src/index.js:webSocketMessage` | Corrigido (phone Fase A; muse 2026-12-23) |
 | F-17 | Baixa | Código morto que confunde a fronteira: `BridgeService`, `FolderGrantStore` fora do relay, `PairingMethods:shortCode/newToken`, `server/relay.js` legado. Rate limit por quantidade, não por custo (delete em massa a 20/10 s). | Arquivos citados; `RelayService:rateLimited` | Corrigido na Fase B (BridgeService, server/, BridgeCommand, FileListing e helpers mortos removidos); rate limit por custo segue aberto |
 
 ### 12.1 O que está bem e deve ser preservado

@@ -713,6 +713,24 @@ class MainActivity : AppCompatActivity() {
                 }
             timelineView.visibility = android.view.View.VISIBLE
         }
+        // Dica da chave (2026-12-23): espera sem ack há 30 s+
+        // pode ser chave trocada e não enviada — o Muse entra
+        // na sala errada e nada acontece. Mostra a dica com
+        // atalho para copiar a chave atual; some no ack/fim.
+        val showKeyHint = KeyNoticePolicy.shouldShowWaitingHint(
+            sessionRunning,
+            AssistSession.isAcked,
+            System.currentTimeMillis() -
+                AssistSession.sessionStartedAtMs
+        )
+        findViewById<android.view.View>(R.id.assistKeyHintRow)
+            .visibility =
+            if (showKeyHint) android.view.View.VISIBLE
+            else android.view.View.GONE
+        if (showKeyHint) {
+            findViewById<TextView>(R.id.assistKeyHintText).text =
+                KeyNoticePolicy.WAITING_HINT
+        }
         setAssistMascotActive(
             (sessionRunning && (museWorking || museSpeaking)) ||
                 dictationListening
@@ -1760,7 +1778,23 @@ class MainActivity : AppCompatActivity() {
             .setSelection(0, false)
         refreshKeyExpiry()
         findViewById<TextView>(R.id.statusText).text =
-            "Pareamento revogado. Um novo código foi gerado."
+            KeyNoticePolicy.NEW_KEY_NOTICE
+        // Aviso imediato (2026-12-23): sem enviar a chave nova
+        // no chat, o Muse tenta a antiga, entra na sala errada
+        // e a sessão fica aguardando em silêncio. Copiar/
+        // compartilhar só por toque explícito; o valor da chave
+        // não vai para log nem notificação.
+        AlertDialog.Builder(this)
+            .setTitle("Chave nova gerada")
+            .setMessage(KeyNoticePolicy.NEW_KEY_NOTICE)
+            .setPositiveButton("Copiar chave") { _, _ ->
+                copyKeyForChat()
+            }
+            .setNeutralButton("Compartilhar") { _, _ ->
+                shareKeyForChat()
+            }
+            .setNegativeButton("Depois", null)
+            .show()
         // ACTION_RECONNECT força socket novo com o token novo na
         // mesma instância (o stop+start antigo podia cair na
         // instância ainda viva e o connect() idempotente manter
@@ -1771,6 +1805,25 @@ class MainActivity : AppCompatActivity() {
             Intent(this, RelayService::class.java)
                 .setAction(RelayService.ACTION_RECONNECT)
         )
+    }
+
+    /** Copia a chave atual (sensível) para colar no chat. */
+    private fun copyKeyForChat() {
+        copySensitive("Muse Bridge chave", pairingStore.token())
+        android.widget.Toast.makeText(
+            this,
+            "Chave copiada. Cole no chat com o Muse.",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+    }
+
+    /** Compartilha a chave atual só por toque explícito. */
+    private fun shareKeyForChat() {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, pairingStore.token())
+        }
+        startActivity(Intent.createChooser(send, "Enviar chave para o Muse"))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2017,6 +2070,13 @@ class MainActivity : AppCompatActivity() {
                 if (keyVisible) "Chave visível. Toque no olho para ocultar."
                 else "Chave oculta."
         }
+        findViewById<TextView>(R.id.keyNoticeText).text =
+            KeyNoticePolicy.KEY_TAB_EXPLANATION
+        findViewById<Button>(R.id.shareKeyButton).setOnClickListener {
+            shareKeyForChat()
+        }
+        findViewById<Button>(R.id.assistCopyKeyButton)
+            .setOnClickListener { copyKeyForChat() }
         findViewById<Button>(R.id.copyKeyButton).setOnClickListener {
             copySensitive("Muse Bridge chave", pairingStore.token())
             // A marca de sensível só existe no Android 13+; antes

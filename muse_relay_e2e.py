@@ -113,8 +113,12 @@ MAX_BLOB_B64_CHARS = 1_400_000
 # relay é omitido: o relay conhece o token (vai na URL) e ecoar a
 # razão verbatim deixaria um relay hostil embutir o token (ou
 # quebra de linha) na exceção que os chamadores registram.
+# "muse replaced" é o despejo newest-wins atual (2026-12-23);
+# as duas razões antigas ficam para falar com um Worker anterior
+# ao deploy, que recusava o segundo muse.
 _KNOWN_RELAY_REASONS = frozenset({
-    "muse already connected", "stale muse evicted", "unknown type",
+    "muse replaced", "muse already connected", "stale muse evicted",
+    "unknown type",
 })
 # Tetos por época (F-13): o nonce GCM determinístico é único enquanto
 # o seq não repete sob a mesma chave; o teto fica muito abaixo do
@@ -790,9 +794,9 @@ class RelayConnection:
         """Estado limpo para (re)conectar neste objeto. Os scripts
         criam um RelayConnection novo por reconexão, mas reconectar
         no mesmo objeto não pode herdar morte/heartbeat antigos nem
-        deixar o socket velho segurando a sala (o hello novo seria
-        recusado com "muse already connected"). O canal E2E também
-        rota: par efêmero e nonce de época novos a cada connect(),
+        deixar o socket velho segurando a sala (o hello novo o
+        despejaria, mas o heartbeat velho seguiria brigando). O
+        canal E2E também rota: par efêmero e nonce de época novos a cada connect(),
         chaves antigas zeradas (F-13) — reusar o par entre conexões
         fazia uma troca capturada voltar a valer."""
         if self.ws is not None or self._heartbeat_thread is not None:
@@ -852,16 +856,51 @@ class RelayConnection:
             # Frame de erro já virou RelayClosedError em _recv_msg.
             raise RuntimeError("relay hello failed: type=%r" % (tipo,))
 
+    # Reenvio da troca de chaves enquanto o celular está fora da
+    # sala (2026-12-23): o app pode estar reconectando (backoff de
+    # até 30 s, HyperOS suspendendo o processo) bem no instante em
+    # que o Muse entra. Antes, o primeiro peer-offline (resposta
+    # do Worker ao blob sem par) matava o handshake na hora —
+    # "phone saiu da sala durante o handshake" — mesmo com o
+    # celular voltando segundos depois e deadline de sobra. Agora
+    # peer-offline é só um fato transitório: espera dentro do
+    # deadline e reenvia a troca a cada poucos segundos (e na
+    # hora, se o Worker avisar peer-online do celular). Só o
+    # deadline vencido falha, dizendo se o celular nunca entrou.
+    KEY_EXCHANGE_RESEND_S = 3.0
+
     def _wait_key_exchange(self, deadline, auth):
+        saw_peer_offline = False
         while True:
-            try:
-                msg = self._recv_msg(deadline)
-            except websocket.WebSocketTimeoutException:
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
                 raise RuntimeError(
-                    "timeout waiting for phone key-exchange") from None
+                    "timeout waiting for phone key-exchange"
+                    + (" (celular fora da sala durante todo o "
+                       "handshake; app fechado, suspenso ou "
+                       "reconectando)" if saw_peer_offline else ""))
+            slice_deadline = now + self.KEY_EXCHANGE_RESEND_S
+            if deadline is not None:
+                slice_deadline = min(slice_deadline, deadline)
+            try:
+                msg = self._recv_msg(slice_deadline)
+            except websocket.WebSocketTimeoutException:
+                # Fatia vencida sem blob: reenvia a troca (o
+                # celular pode ter entrado na sala sem aviso —
+                # Worker antigo não manda peer-online ao muse) e
+                # segue esperando até o deadline total.
+                self._send_plain(
+                    self.e2e.key_exchange_message(auth, "muse"))
+                continue
             if msg.get("type") == "peer-offline":
-                raise PeerOfflineError(
-                    "phone saiu da sala durante o handshake")
+                saw_peer_offline = True
+                continue
+            if msg.get("type") == "peer-online":
+                # Celular (re)entrou na sala: reenvia já, sem
+                # esperar a próxima fatia.
+                self._send_plain(
+                    self.e2e.key_exchange_message(auth, "muse"))
+                continue
             if msg.get("type") != "blob":
                 continue
             raw = self._decode_blob(msg)
@@ -883,8 +922,7 @@ class RelayConnection:
         """Fecha a conexão e para o heartbeat. Idempotente.
 
         Sem recv concorrente, fecha gracioso (frame de close): o
-        Worker tira o socket da sala na hora e a reconexão seguinte
-        não é recusada com "muse already connected". Com um recv_obj
+        Worker tira o socket da sala na hora. Com um recv_obj
         bloqueado em outra thread, força o shutdown do socket para
         acordá-lo (ele levanta RelayClosedError) — o ws.close() da
         lib leria frames concorrendo com esse recv, e dois leitores
@@ -1145,7 +1183,7 @@ class RelayConnection:
                 if tipo == "pong":
                     continue  # heartbeat ok; não é blob retornável
                 if tipo == "error":
-                    # Ex.: "muse already connected" — o Worker manda
+                    # Ex.: erro do Worker — ele manda
                     # o erro e fecha 1008 em seguida. Falhar já, com
                     # a causa, em vez de esperar o fechamento. Só
                     # razões conhecidas são ecoadas (ver
@@ -1180,7 +1218,8 @@ class RelayConnection:
     @staticmethod
     def _close_reason(payload) -> str:
         """Mensagem de fechamento com código/razão do frame de close
-        (ex.: 1008 "stale muse evicted" no despejo por silêncio)."""
+        (ex.: 1008 "muse replaced" quando uma conexão nova do
+        Muse despeja esta, newest-wins)."""
         if payload and len(payload) >= 2:
             codigo = struct.unpack(">H", payload[:2])[0]
             detalhe = payload[2:].decode("utf-8", "replace").strip()

@@ -130,15 +130,21 @@ object AssistTransparencyPolicy {
         }
     }
 
-    /** Texto do aviso de espera (tela + notificação), por nível. */
+    /** Texto do aviso de espera (tela + notificação), por nível.
+     *  Carrega a dica da chave (2026-12-23): se ele trocou a
+     *  chave e não enviou a nova, o Muse entra na sala errada
+     *  e a espera nunca resolve — a dica diz isso sem expor o
+     *  valor da chave na notificação. */
     fun warningText(level: Int): String = when (level) {
         2 -> "O Muse ainda não conectou (mais de 90 segundos). " +
-            "Ele pode estar indisponível agora. Você pode " +
+            "Ele pode estar indisponível agora. " +
+            KeyNoticePolicy.WAITING_HINT + " Você pode " +
             "continuar aguardando ou cancelar tocando em " +
             "\"Parar agora\" — seu pedido continua registrado " +
             "aqui e ele recebe assim que conectar."
         else -> "O Muse ainda não conectou. Verifique se ele " +
-            "está disponível; você pode aguardar ou cancelar " +
+            "está disponível. " + KeyNoticePolicy.WAITING_HINT +
+            " Você pode aguardar ou cancelar " +
             "tocando em \"Parar agora\"."
     }
 
