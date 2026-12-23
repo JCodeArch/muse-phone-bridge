@@ -56,7 +56,7 @@ Comandos:
         Digita o texto num campo editavel (nunca em campo de senha).
     back | home | recents
         Acoes globais do Android.
-    open <package> | open settings:<settings_action>
+    open <nome do app ou package> | open settings:<settings_action>
         Abre um app por pacote ou uma tela de Configuracoes.
     flashlight on|off|toggle|status
         Lanterna por comando direto (sem painel rapido).
@@ -209,6 +209,16 @@ ERROR_EXPLANATIONS = {
     "dnd_access_not_granted": (
         "Nao perturbe exige acesso a politica de notificacoes no "
         "aparelho, que nao foi dado. Avise o Jonathas."),
+    "app_not_found": (
+        "App nao encontrado/instalado no celular (o telefone ja "
+        "procurou pelo nome e pelo icone no launcher e falou o "
+        "aviso). Confira o nome com o Jonathas."),
+    "app_ambiguous": (
+        "Mais de um app parecido com o nome pedido; o telefone "
+        "falou o aviso. Pergunte o nome exato ao Jonathas."),
+    "open_not_foreground": (
+        "O app nao veio para o primeiro plano (intent e launcher "
+        "tentados; aviso falado no celular). Avise o Jonathas."),
     "tts_unavailable": (
         "O motor de voz (TTS) do celular esta indisponivel ou sem "
         "voz em portugues. A sessao continua; oriente pelo chat e "
@@ -229,7 +239,7 @@ USAGE = """Comandos de assistencia (um por linha no modo interativo):
   swipe <x1> <y1> <x2> <y2> [duration_ms]   arrasta de um ponto a outro
   type <node_id> <texto...>                digita num campo editavel
   back | home | recents                    acoes globais do Android
-  open <package> | open settings:<acao>    abre app ou tela de Configuracoes
+  open <nome|package> | open settings:<acao>  abre app (nome ou pacote) ou Configuracoes
   flashlight on|off|toggle|status          lanterna (comando direto)
   volume [stream] up|down|mute|unmute|set <0-100>|status
   ringer normal|vibrate|silent|status      modo de toque
@@ -358,10 +368,11 @@ def parse_command(args):
     if name in ("back", "home", "recents"):
         return {"cmd": "assist_" + name}
     if name == "open":
-        if len(args) != 2:
+        if len(args) < 2:
             raise ValueError(
-                "uso: open <package>  ou  open settings:<settings_action>")
-        target = args[1]
+                "uso: open <nome do app ou package>  ou  "
+                "open settings:<settings_action>")
+        target = " ".join(args[1:])
         if target.startswith("settings:"):
             return {"cmd": "assist_open",
                     "settings_action": target[len("settings:"):]}

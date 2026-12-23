@@ -4345,6 +4345,7 @@ class RelayService : Service() {
         when (action) {
             "assist_open" -> {
                 val pkg = cmd.optString("package", "")
+                    .ifEmpty { cmd.optString("app", "") }
                 val settingsAction = cmd.optString("settings_action", "")
                 if (pkg.isNotEmpty() && AssistPolicy.isPackageBlocked(pkg)) {
                     refuse("package_not_allowed")
@@ -4375,6 +4376,9 @@ class RelayService : Service() {
         // 5 s para screen e demais.
         val timeoutMs = when (action) {
             "assist_tap", "assist_swipe", "assist_type" -> 8_000L
+            // Abrir app confirma primeiro plano e pode cair para
+            // o launcher (HOME + ícone): precisa de folga.
+            "assist_open" -> 12_000L
             else -> 5_000L
         }
         val result = AssistBridge.execute(action, cmd, timeoutMs)

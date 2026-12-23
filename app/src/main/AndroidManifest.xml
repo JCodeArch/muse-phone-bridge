@@ -63,6 +63,15 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- Abrir apps pelo nome/pacote na assistência: sem esta
+             query o Android 11+ esconde os apps lançáveis e
+             getLaunchIntentForPackage devolve null para app
+             instalado (Shopee, 2026-12-23). Só visibilidade de
+             apps com ícone no launcher; nenhum acesso novo. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

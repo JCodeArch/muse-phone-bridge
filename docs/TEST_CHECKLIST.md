@@ -898,3 +898,13 @@ aparelho:
       compartilhar; chave continua oculta até toque explícito.
       — ⏳
 - [ ] **Automatizado:** `test_key_notice.py` 26/26. — ✅
+
+## 28. Abrir app por nome/pacote (2026-12-23)
+
+- [ ] Sessão ativa: `open Shopee` abre a Shopee sozinho e o
+  dump seguinte mostra o pacote dela (sem o Jonathas tocar).
+- [ ] `open com.shopee.br` idem.
+- [ ] `open <app inexistente>`: aviso amigável falado no
+  celular + erro `app_not_found` no cliente, sem silêncio.
+- [ ] Nome ambíguo: pergunta em vez de abrir o app errado.
+- [ ] App de banco pelo nome: recusado por segurança, falado.

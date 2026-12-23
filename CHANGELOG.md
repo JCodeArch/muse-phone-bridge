@@ -1,5 +1,26 @@
 # Changelog
 
+## Não lançado — abrir app por nome/pacote (2026-12-23)
+
+- Sintoma: `open com.shopee.br` retornou
+  `action_blocked/no_launch_intent` com a Shopee instalada;
+  Jonathas corrigiu que o Muse deve procurar o app no celular,
+  abrir e mexer na tela, não guiar ele a abrir.
+- Causa raiz: visibilidade de pacotes do Android 11+ — sem
+  `<queries>` MAIN/LAUNCHER no manifest, o sistema escondia os
+  apps lançáveis e `getLaunchIntentForPackage` devolvia null.
+- Correção: query MAIN/LAUNCHER no manifest; resolução por nome
+  amigável ou pacote (`AppLaunchPolicy`: pacote exato > rótulo
+  exato > prefixo > contém; empate = ambíguo, pergunta em vez
+  de chutar); lançamento pelo componente exato; confirmação do
+  app em primeiro plano; fallback automático pelo launcher
+  (HOME, ícone pelo rótulo, toque com indicador); pacote
+  resolvido bloqueado continua recusado; falha final com
+  mensagem amigável falada no celular, nunca silêncio. Cliente:
+  `open Shopee` / `open Mercado Livre` (nome composto).
+- Prova: `test_app_launch.py` 22/22, suíte completa verde,
+  hardening 76/76. Só o aparelho prova abrir a Shopee de verdade.
+
 ## Não lançado — aviso "envie a chave nova" (2026-12-23)
 
 - Pedido do Jonathas: "Não tem como avisar que e necessário o

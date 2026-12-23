@@ -280,7 +280,7 @@ class MuseAssistService : AccessibilityService() {
                         )
                     }
                 )
-                "assist_open" -> doneOnce(open(params))
+                "assist_open" -> open(params, doneOnce)
                 else -> doneOnce(AssistBridge.errorResult("unknown_action", action))
             }
         } catch (e: Exception) {
@@ -597,25 +597,253 @@ class MuseAssistService : AccessibilityService() {
             else AssistBridge.errorResult("action_blocked", "global_action_failed")
     }
 
-    /** Abre um app por pacote ou uma tela de Configurações por
-     *  settings_action. O RelayService já recusou pacote bloqueado e
-     *  settings_action bloqueada; aqui só executa. */
-    private fun open(params: JSONObject): JSONObject {
-        val pkg = params.optString("package", "")
+    /** Abre um app por nome amigável ("Shopee") ou pacote
+     *  (com.shopee.br), ou tela de Configurações por
+     *  settings_action (já validada no RelayService).
+     *
+     *  2026-12-23: open com.shopee.br falhou no_launch_intent com
+     *  a Shopee instalada — visibilidade de pacotes (Android
+     *  11+): sem <queries> MAIN/LAUNCHER o sistema esconde os
+     *  outros apps. Manifest corrigido; aqui a resolução usa
+     *  queryIntentActivities (rótulo + pacote, AppLaunchPolicy),
+     *  lança o componente exato, CONFIRMA o app em primeiro
+     *  plano e, se a intent não trouxer o app para a frente,
+     *  cai para o launcher: HOME, procura o ícone pelo rótulo
+     *  na tela inicial e toca (indicador antes do toque).
+     *  Pacote resolvido bloqueado (banco/senha) recusa igual ao
+     *  pacote cru. Falha final: erro com mensagem amigável
+     *  FALADA no celular — nunca silêncio. */
+    private fun open(params: JSONObject, done: (JSONObject) -> Unit) {
+        val query = params.optString("package", "")
+            .ifEmpty { params.optString("app", "") }
         val settingsAction = params.optString("settings_action", "")
-        return try {
-            val intent = when {
-                pkg.isNotEmpty() -> packageManager.getLaunchIntentForPackage(pkg)
-                    ?: return AssistBridge.errorResult("action_blocked", "no_launch_intent")
-                settingsAction.isNotEmpty() -> Intent(settingsAction)
-                else -> return AssistBridge.errorResult("action_blocked", "missing_target")
+        if (settingsAction.isNotEmpty()) {
+            try {
+                val intent = Intent(settingsAction)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                done(AssistBridge.okResult())
+            } catch (e: Exception) {
+                done(AssistBridge.errorResult(
+                    "action_blocked", e.message ?: "open_failed"))
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            AssistBridge.okResult()
-        } catch (e: Exception) {
-            AssistBridge.errorResult("action_blocked", e.message ?: "open_failed")
+            return
         }
+        if (query.isEmpty()) {
+            done(AssistBridge.errorResult("action_blocked", "missing_target"))
+            return
+        }
+        val candidates = launchableApps()
+        when (val r = AppLaunchPolicy.resolve(query, candidates)) {
+            is AppLaunchPolicy.Resolution.Found -> {
+                val c = r.candidate
+                if (AssistPolicy.isPackageBlocked(c.packageName)) {
+                    failOpen(query, "package_not_allowed", done)
+                    return
+                }
+                launchCandidate(c, query, done)
+            }
+            is AppLaunchPolicy.Resolution.Ambiguous -> {
+                val msg = AppLaunchPolicy.friendlyFailure(
+                    query, "app_ambiguous")
+                speakFriendly(msg)
+                done(AssistBridge.errorResult("app_ambiguous", msg).apply {
+                    put("candidates", org.json.JSONArray(r.labels))
+                    put("friendly_message", msg)
+                })
+            }
+            AppLaunchPolicy.Resolution.NotFound -> {
+                // Pacote cru fora da lista visível: última chance
+                // pela intent clássica antes do launcher.
+                if (AppLaunchPolicy.looksLikePackage(query) &&
+                    !AssistPolicy.isPackageBlocked(query)) {
+                    val intent = try {
+                        packageManager.getLaunchIntentForPackage(query)
+                    } catch (_: Exception) { null }
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            startActivity(intent)
+                            verifyForeground(query, query, null, done)
+                            return
+                        } catch (_: Exception) { /* launcher abaixo */ }
+                    }
+                }
+                launcherFallback(query, null, done)
+            }
+        }
+    }
+
+    /** Apps lançáveis visíveis (query MAIN/LAUNCHER do manifest). */
+    private fun launchableApps(): List<AppLaunchPolicy.Candidate> {
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+        val infos = try {
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(intent, 0)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return infos.mapNotNull { info ->
+            val ai = info.activityInfo ?: return@mapNotNull null
+            AppLaunchPolicy.Candidate(
+                label = info.loadLabel(packageManager).toString(),
+                packageName = ai.packageName,
+                activityName = ai.name
+            )
+        }
+    }
+
+    private fun launchCandidate(
+        c: AppLaunchPolicy.Candidate,
+        query: String,
+        done: (JSONObject) -> Unit
+    ) {
+        try {
+            val intent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClassName(c.packageName, c.activityName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (_: Exception) {
+            launcherFallback(query, c, done)
+            return
+        }
+        verifyForeground(c.packageName, query, c, done)
+    }
+
+    /** Confirma o app em primeiro plano; sem confirmação em
+     *  ~1,5 s, tenta o launcher (uma vez) antes de falhar. */
+    private fun verifyForeground(
+        pkg: String,
+        query: String,
+        candidate: AppLaunchPolicy.Candidate?,
+        done: (JSONObject) -> Unit,
+        allowLauncher: Boolean = true
+    ) {
+        mainHandler.postDelayed({
+            if (!AssistSession.isActive) {
+                done(AssistBridge.errorResult("session_not_active"))
+                return@postDelayed
+            }
+            val fg = rootInActiveWindow?.packageName?.toString()
+                ?: currentPackage
+            if (fg == pkg) {
+                done(AssistBridge.okResult().apply {
+                    put("opened_package", pkg)
+                    candidate?.let { put("opened_label", it.label) }
+                })
+            } else if (allowLauncher && candidate != null) {
+                launcherFallback(query, candidate, done)
+            } else {
+                failOpen(query, "open_not_foreground", done)
+            }
+        }, 1_500L)
+    }
+
+    /** Fallback seguro: HOME, procura o ícone pelo rótulo na
+     *  tela inicial e toca no centro dele (indicador visível
+     *  antes). Só toca nó cujo texto/descrição casa com o
+     *  rótulo procurado — nunca toca ícone qualquer. */
+    private fun launcherFallback(
+        query: String,
+        candidate: AppLaunchPolicy.Candidate?,
+        done: (JSONObject) -> Unit
+    ) {
+        val label = candidate?.label ?: query
+        if (candidate != null &&
+            AssistPolicy.isPackageBlocked(candidate.packageName)) {
+            failOpen(query, "package_not_allowed", done)
+            return
+        }
+        if (!performGlobalAction(GLOBAL_ACTION_HOME)) {
+            failOpen(query, "app_not_found", done)
+            return
+        }
+        mainHandler.postDelayed({
+            if (!AssistSession.isActive) {
+                done(AssistBridge.errorResult("session_not_active"))
+                return@postDelayed
+            }
+            val bounds = findNodeBounds(label)
+            if (bounds == null) {
+                failOpen(query, "app_not_found", done)
+                return@postDelayed
+            }
+            // Indicador antes do toque, como nos taps normais.
+            try {
+                touchIndicator.show(bounds.centerX(), bounds.centerY())
+            } catch (_: Exception) { /* indicador acessório */ }
+            mainHandler.postDelayed({
+                val tapped = dispatchTap(
+                    bounds.centerX(), bounds.centerY())
+                try { touchIndicator.hide() } catch (_: Exception) {}
+                if (!tapped) {
+                    failOpen(query, "open_not_foreground", done)
+                    return@postDelayed
+                }
+                if (candidate != null) {
+                    verifyForeground(
+                        candidate.packageName, query, candidate,
+                        done, allowLauncher = false)
+                } else {
+                    // Sem pacote conhecido: sucesso é sair do
+                    // launcher para algum app não bloqueado.
+                    mainHandler.postDelayed({
+                        val fg = rootInActiveWindow
+                            ?.packageName?.toString() ?: currentPackage
+                        if (!fg.isNullOrEmpty() &&
+                            !AssistPolicy.isPackageBlocked(fg) &&
+                            fg != packageName) {
+                            done(AssistBridge.okResult().apply {
+                                put("opened_package", fg)
+                                put("via", "launcher")
+                            })
+                        } else {
+                            failOpen(query, "app_not_found", done)
+                        }
+                    }, 1_500L)
+                }
+            }, 450L)
+        }, 900L)
+    }
+
+    /** Toque por gesto (mesmo caminho dos taps por coordenada). */
+    private fun dispatchTap(x: Int, y: Int): Boolean {
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+            .build()
+        return try {
+            dispatchGesture(gesture, null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun failOpen(
+        query: String,
+        reason: String,
+        done: (JSONObject) -> Unit
+    ) {
+        val msg = AppLaunchPolicy.friendlyFailure(query, reason)
+        speakFriendly(msg)
+        done(AssistBridge.errorResult(reason, msg).apply {
+            put("friendly_message", msg)
+        })
+    }
+
+    /** Fala a mensagem amigável no celular (thread separada:
+     *  o TTS bloqueia esperando o início da fala). */
+    private fun speakFriendly(msg: String) {
+        if (!AssistSession.isActive) return
+        Thread {
+            try {
+                AssistDirectActions.execute(
+                    this, "assist_speak",
+                    JSONObject().put("text", msg))
+            } catch (_: Exception) { /* fala acessória */ }
+        }.start()
     }
 
     // ------------------------------------------------------------------
