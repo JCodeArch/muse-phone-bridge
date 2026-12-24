@@ -363,6 +363,8 @@ class MuseAssistService : AccessibilityService() {
                 root?.recycle()
             } catch (_: Exception) { /* já reciclado */ }
         }
+        // Pílula PARAR sai da frente se cobre o alvo (2026-12-24).
+        controlFrame.dodgeForTap(x, y)
         touchIndicator.show(x, y)
         mainHandler.postDelayed({
             val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
@@ -409,6 +411,7 @@ class MuseAssistService : AccessibilityService() {
         val nodeText = nodeDisplayText(node)
         val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK
             else AccessibilityNodeInfo.ACTION_CLICK
+        controlFrame.dodgeForTap(rect.centerX(), rect.centerY())
         touchIndicator.show(rect.centerX(), rect.centerY())
         mainHandler.postDelayed({
             val ok = try {
@@ -455,6 +458,8 @@ class MuseAssistService : AccessibilityService() {
             }
             is GateResult.Ok -> { /* segue */ }
         }
+        controlFrame.dodgeForTap(x1, y1)
+        controlFrame.dodgeForTap(x2, y2)
         touchIndicator.show(x1, y1)
         mainHandler.postDelayed({
             val path = Path().apply {
@@ -774,6 +779,8 @@ class MuseAssistService : AccessibilityService() {
             }
             // Indicador antes do toque, como nos taps normais.
             try {
+                controlFrame.dodgeForTap(
+                    bounds.centerX(), bounds.centerY())
                 touchIndicator.show(bounds.centerX(), bounds.centerY())
             } catch (_: Exception) { /* indicador acessório */ }
             mainHandler.postDelayed({

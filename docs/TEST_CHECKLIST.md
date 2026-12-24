@@ -937,3 +937,30 @@ aparelho:
   aceito; swipe para fora da tela: recusado.
 - [ ] **Automatizado:** `test_tap_bounds.py` 24/24.
 
+## 31. Tempo de resposta (2026-12-24)
+
+- [ ] Iniciar sessão: timeline mostra "Muse recebeu seu
+  pedido (Xs após o pedido)" e o Histórico registra
+  "Latência: pedido→sinal … · pedido→ack …".
+- [ ] Sequência ler tela → tocar → ler tela sem espera de
+  2 s entre ações; spam de ações continua recusado.
+- [ ] Dump da Shopee traz conteúdo útil sem estourar o teto
+  com nós vazios.
+- [ ] **Automatizado:** `test_latency.py` 23/23, hardening
+  79/79.
+
+## 32. Pílula PARAR dinâmica (2026-12-24)
+
+- [ ] Arrastar a pílula para outra borda: gruda na borda mais
+  próxima ao soltar, não para a sessão, e fica lá o resto da
+  sessão (inclusive após desvios).
+- [ ] Toque curto na pílula (expandida ou encolhida "■"):
+  para a sessão em um toque, de qualquer tela.
+- [ ] Sem tocar nela por ~4 s: encolhe para "■" translúcida
+  ancorada na borda; tocar/arrastar restaura tamanho e
+  opacidade na hora.
+- [ ] Muse tocando onde a pílula está (ex.: aba Eu da Shopee
+  sob a pílula): ela sai da frente antes do gesto, o toque
+  acerta o alvo, e ela volta sozinha à posição escolhida.
+- [ ] TalkBack: pílula anunciada como parar + arrastar.
+- [ ] **Automatizado:** `test_stop_pill.py` 26/26.

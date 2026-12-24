@@ -1,5 +1,52 @@
 # Changelog
 
+## Não lançado — pílula PARAR dinâmica (2026-12-24)
+
+- Pedido do Jonathas com print da Shopee: "Esse botão parar
+  tem que ser dinâmico e não estático. Pois aqui por exemplo,
+  ele atrapalha" — fixa no canto inferior direito, cobria a
+  aba Eu do app alvo e bloqueava o toque nela (inclusive o
+  do Muse).
+- Arrastável para qualquer borda: gruda na mais próxima ao
+  soltar, posição lembrada na sessão; arrasto não para a
+  sessão, toque curto continua parando em um toque.
+- Ociosa (~4 s) encolhe para "■" translúcida ancorada na
+  borda e volta ao toque/arrasto; alvo mínimo de 48dp mesmo
+  encolhida (segurança).
+- Desvio temporário: se o Muse vai tocar perto dela
+  (tap/swipe/fallback do launcher), ela sai da frente antes
+  do gesto e volta sozinha à posição escolhida.
+  Geometria pura em `StopPillPolicy`.
+- Prova: `test_stop_pill.py` 26/26, suíte completa verde.
+  Só o aparelho prova arrasto/desvio na Shopee.
+
+## Não lançado — tempo de resposta mais rápido (2026-12-24)
+
+- Pedido do Jonathas: "o tempo de resposta tem que ser mais
+  rápido". Medido antes em sala descartável: relay RTT p50
+  139 ms (rede não é o gargalo); o custo era espera artificial
+  — cliente espaçava ações em 2,1 s (4 ações = 6,3 s).
+- Ritmo de ação 2 s → 600 ms no app e 0,65 s no cliente
+  (4 ações = 1,95 s medido). Anti-spam mantido: teto de 150
+  ações/sessão, teto de comunicação e 20 comandos/10 s.
+- Reenvio do assist-start 10 s → 3 s, ticker de espera
+  2 s → 500 ms com primeiro ciclo imediato ao conectar.
+- Dump de tela sem nós vazios inertes (não ocupam o teto de
+  nós/bytes nem empurram conteúdo útil para fora).
+- Presença do Worker estrangulada: escrita só em mudança de
+  estado (conectar/desconectar/assist) ou 1/min; validade do
+  registro 120 s → 180 s. Sinal de sessão continua imediato.
+- Watcher poll padrão 5 s → 2 s. Limite honesto: o hook da
+  plataforma que acorda o chat consulta ~10 s fora do repo;
+  esse piso só cai com o serviço sempre ligado (adiado).
+- Timestamps ponta a ponta: pedido/sinal/Muse/ack/feedback
+  na linha do tempo e no Histórico ("Latência: pedido→ack
+  Xs"), `requested_at_ms` no assist-start e `[latencia]` por
+  comando no cliente, para medir p50 real.
+- Prova: `test_latency.py` 23/23, hardening 79/79 (seção
+  presença estrangulada), suíte completa verde. Só o aparelho
+  prova o p50 real pedido→ack.
+
 ## Não lançado — toque na barra inferior do app alvo (2026-12-24)
 
 - Sintoma real na Shopee (#247): dump da HomeActivity até
