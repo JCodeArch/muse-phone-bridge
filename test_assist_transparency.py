@@ -62,7 +62,7 @@ def should_resend(active, acked, online, ready, last, now):
         return False
     if last <= 0:
         return True
-    return now - last >= 10_000
+    return now - last >= 3_000
 
 
 check("reenvio: nunca enviado + Muse na sala/canal = envia",
@@ -76,11 +76,11 @@ check("reenvio: acked para o reenvio",
       not should_resend(True, True, True, True, 0, 50_000))
 check("reenvio: sessao inativa nao envia",
       not should_resend(False, False, True, True, 0, 50_000))
-check("reenvio: respeita intervalo de 10 s",
-      not should_resend(True, False, True, True, 45_000, 50_000)
-      and should_resend(True, False, True, True, 40_000, 50_000))
-check("politica declara constantes 10s/30s/90s",
-      "RESEND_INTERVAL_MS = 10_000L" in POLICY
+check("reenvio: respeita intervalo de 3 s",
+      not should_resend(True, False, True, True, 48_000, 50_000)
+      and should_resend(True, False, True, True, 47_000, 50_000))
+check("politica declara constantes 3s/30s/90s",
+      "RESEND_INTERVAL_MS = 3_000L" in POLICY
       and "WARN1_MS = 30_000L" in POLICY
       and "WARN2_MS = 90_000L" in POLICY)
 

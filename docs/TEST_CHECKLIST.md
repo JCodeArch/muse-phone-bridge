@@ -925,3 +925,15 @@ aparelho:
   barra não cobre conteúdo nem a navegação do sistema.
 - [ ] TalkBack: cada aba anunciada pelo nome e como
   selecionada quando ativa.
+
+## 30. Toque na barra inferior do app alvo (2026-12-24)
+
+- [ ] Sessão na Shopee: tap na aba "Eu" (barra inferior,
+  ~y=2620) abre a aba, sem `out_of_bounds` (defeito da #247).
+- [ ] Tap na status bar e na barra de gestos: recusado
+  (`out_of_bounds`), sem abrir notificações nem gesto do
+  sistema.
+- [ ] Swipe começando/terminando na barra inferior do app:
+  aceito; swipe para fora da tela: recusado.
+- [ ] **Automatizado:** `test_tap_bounds.py` 24/24.
+

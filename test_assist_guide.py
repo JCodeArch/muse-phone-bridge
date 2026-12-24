@@ -66,7 +66,7 @@ check("comm nao atualiza lastActionExecutedAtMs",
       "commCount++" in SESSION and
       "lastActionExecutedAtMs = now" in SESSION.split("commCount++")[1][:200])
 check("teto proprio de comunicacao", "MAX_COMM_PER_SESSION" in SESSION)
-check("cliente espaca acoes 2.1s", "2.1 -" in CLIENT)
+check("cliente espaca acoes 0.65s", "0.65 -" in CLIENT)
 check("cliente mostra detail do erro", 'resp.get("detail")' in CLIENT)
 
 # --- Sessao sem acessibilidade: guia, nao recusa ---

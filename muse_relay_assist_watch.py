@@ -49,20 +49,24 @@ Outputs (stdout, exactly one token):
   inside the wait window are retried at the next poll; only a
   window that ends on an error reports ERROR.
 
-Recommended cron: every 1 minute with --wait 55 --poll 5. The
+Recommended cron: every 1 minute with --wait 55 --poll 2. The
 script then polls for most of the minute and exits early on a
 transition, so the next minute's run starts on schedule.
 Honest end-to-end latency with that setup: the app pings the
 Worker immediately on session start (~1 RTT), and this watcher
-checks every 5 s, so detection is typically <=5 s + network;
-worst case ~10 s (session starts just after a check, or in the
-~5 s gap between one run's wait ending and the next cron minute).
+checks every 2 s (default since 2026-12-24, latency request),
+so detection is typically <=2 s + network; worst case ~7 s
+(session starts just after a check, or in the ~5 s gap between
+one run's wait ending and the next cron minute). NOTE: the
+Muse platform hook that wakes the chat polls on its own
+schedule (~10 s) outside this repo — that floor only falls
+with the always-on service, not with faster polling here.
 Without the wait cron (e.g. piggybacking on a 5-minute presence
 cron) latency is up to that cron's period. If the phone is offline
 when the session starts, the signal rides the next hello/ping
 after reconnect; if the phone dies mid-session without a clean
 close, assist can read true for up to the presence freshness
-window (120 s) before ageing out.
+window (180 s) before ageing out.
 
 A hung request can overshoot --wait by up to the request timeout
 (10 s), so a cron minute may occasionally overlap the next run;
@@ -70,10 +74,11 @@ the worst outcome is a duplicate TRANSITION_ASSIST (both runs read
 the old state), which is harmless because Muse confirms the
 session over E2E before acting.
 
-Cost: --wait 55 --poll 5 is ~12 presence GETs per minute,
-~17k/day, each counting once against the Worker's free-plan
-request meters (100k/day) — fine, but it is the reason not to
-poll at 1 s. --poll 10 halves that for <=10 s typical latency.
+Cost: --wait 55 --poll 2 is ~28 presence GETs per minute,
+~40k/day, each counting once against the Worker's free-plan
+request meters (100k/day) — acceptable for one phone, and the
+presence-write throttle (Worker, 2026-12-24) offsets it. Do
+not poll at 1 s; --poll 5 cuts cost for <=5 s typical latency.
 
 Exit codes: 0 for all check outcomes (including ERROR); 2 for bad
 arguments. The script never takes, prints or stores the pairing
@@ -147,7 +152,7 @@ def parse_args(argv):
     watch_id, state_file = argv[0], argv[1]
     if not WATCH_ID_RE.match(watch_id):
         return None
-    wait_s, poll_s = 0.0, 5.0
+    wait_s, poll_s = 0.0, 2.0
     rest = argv[2:]
     while rest:
         flag, rest = rest[0], rest[1:]

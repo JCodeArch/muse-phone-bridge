@@ -586,21 +586,23 @@ class AssistSession:
         telefone. Levanta TimeoutError sem resposta, PeerOfflineError
         se o celular sair da sala, ou SessionEndedError se o telefone
         encerrar a sessao."""
-        # Ritmo: acoes na tela/diretas tem rate limit de 1/2 s no
-        # telefone (causa do action_blocked de 2026-12-21 quando
-        # comandos foram enfileirados rapido demais). Comunicacao
-        # (feedback/fala/guia/fim) e isenta no app novo; mesmo
-        # assim espacamos as acoes aqui para nunca cair nele.
+        # Ritmo: acoes na tela/diretas tem rate limit de 1/600ms
+        # no telefone (era 1/2 s ate 2026-12-24; a causa do
+        # action_blocked de 2026-12-21 foi comando enfileirado
+        # rapido demais). Comunicacao (feedback/fala/guia/fim)
+        # e isenta; espacamos as acoes aqui para nunca cair nele,
+        # sem impor espera artificial alem do limite do app.
         comm = cmd.get("cmd") in (
             "assist_feedback", "assist_speak", "assist_speak_stop",
             "assist_guide", "assist_end", "assist_ack")
         if not comm:
-            wait = 2.1 - (time.time() - getattr(
+            wait = 0.65 - (time.time() - getattr(
                 self, "_last_action_at", 0))
             if wait > 0:
                 time.sleep(wait)
             self._last_action_at = time.time()
         self.seq += 1
+        sent_at = time.time()
         wire = build_assist_command(
             self.session_key, self.seq,
             dict(cmd, session_id=self.session_id))
@@ -631,6 +633,12 @@ class AssistSession:
                 nxt = obj.get("next_seq")
                 if isinstance(nxt, int) and nxt - 1 > self.seq:
                     self.seq = nxt - 1
+                # Latencia comando->resultado (2026-12-24): fica
+                # no log da sessao para medir p50 sem achismo.
+                print("[latencia] %s: %d ms" % (
+                    wire["cmd"],
+                    round((time.time() - sent_at) * 1000)),
+                    flush=True)
                 return obj
             # Outro frame qualquer: ignora e segue esperando a resposta.
         raise TimeoutError(
@@ -906,6 +914,11 @@ def main(argv):
         print("ERRO: %s" % exc)
         conn.close()
         return 1
+    if start.get("requested_at_ms"):
+        print("[latencia] pedido->assist-start recebido: %.1f s "
+              "(relogio do celular vs este computador)"
+              % (time.time() - start["requested_at_ms"] / 1000),
+              flush=True)
     session = AssistSession(conn, start["session_id"], start.get("goal"),
                             start.get("expires_in_s"), token,
                             next_seq=start.get("next_seq"))

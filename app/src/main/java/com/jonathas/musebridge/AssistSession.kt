@@ -115,6 +115,12 @@ object AssistSession {
      *  2026-12-21: antes ele matava a sessão enquanto o usuário
      *  esperava o Muse conectar, vendo só o relógio). */
     private var ackedAtMs = 0L
+    /** Marcos de latência (2026-12-24): sinal sem conteúdo
+     *  postado, Muse entrou na sala, primeiro feedback.
+     *  0 = ainda não aconteceu. Ver LatencyPolicy. */
+    private var signalAtMs = 0L
+    private var museConnectedAtMs = 0L
+    private var firstFeedbackAtMs = 0L
     /** Linha do tempo da sessão (fatos com horário), espelhada
      *  em prefs para a aba Ajuda mostrar em tempo real e depois
      *  do fim. Textos genéricos: nunca conteúdo de tela. */
@@ -220,6 +226,9 @@ object AssistSession {
         actionCount = 0
         commCount = 0
         ackedAtMs = 0L
+        signalAtMs = 0L
+        museConnectedAtMs = 0L
+        firstFeedbackAtMs = 0L
         timeline.clear()
         lastActionAtMs = now
         lastActionExecutedAtMs = 0L
@@ -374,6 +383,9 @@ object AssistSession {
     @Synchronized
     fun recordFeedback(status: String, message: String) {
         if (!active) return
+        if (firstFeedbackAtMs == 0L) {
+            firstFeedbackAtMs = System.currentTimeMillis()
+        }
         addTimelineEventLocked(
             System.currentTimeMillis(),
             "${AssistFeedbackPolicy.titleFor(status)}: $message"
@@ -437,6 +449,9 @@ object AssistSession {
     @Synchronized
     fun recordMuseConnected() {
         if (!active || ackedAtMs > 0L) return
+        if (museConnectedAtMs == 0L) {
+            museConnectedAtMs = System.currentTimeMillis()
+        }
         val text = "Muse conectou — enviando seu pedido"
         if (timeline.lastOrNull()?.second == text) return
         addTimelineEventLocked(System.currentTimeMillis(), text)
@@ -458,8 +473,32 @@ object AssistSession {
     private fun markAckedLocked(now: Long) {
         if (ackedAtMs > 0L) return
         ackedAtMs = now
-        addTimelineEventLocked(now, "Muse recebeu seu pedido")
+        addTimelineEventLocked(
+            now,
+            "Muse recebeu seu pedido (" +
+                LatencyPolicy.formatElapsed(now - startedAtMs) +
+                " após o pedido)"
+        )
     }
+
+    /** Sinal sem conteúdo postado no relay (ping imediato). */
+    @Synchronized
+    fun recordSignalSent() {
+        if (!active || signalAtMs > 0L) return
+        signalAtMs = System.currentTimeMillis()
+    }
+
+    /** Resumo dos marcos de latência para o Histórico. */
+    @Synchronized
+    fun latencySummary(): String = LatencyPolicy.summary(
+        startedAtMs, signalAtMs, museConnectedAtMs,
+        ackedAtMs, firstFeedbackAtMs
+    )
+
+    /** Instante do pedido (para o assist-start carregar e o
+     *  cliente medir pedido→ack do lado dele). */
+    @Synchronized
+    fun requestedAtMs(): Long = if (active) startedAtMs else 0L
 
     /** Acrescenta fato à linha do tempo (teto, espelho em
      *  prefs). Chamado sempre com o lock. */

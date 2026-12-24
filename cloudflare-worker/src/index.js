@@ -61,7 +61,16 @@
 //
 // Deploy: wrangler deploy   (or connect the repo in the dashboard)
 
-const PRESENCE_MAX_AGE_MS = 120_000; // stale record flips to offline
+// Presence write throttle (2026-12-24, latency/cost quick win):
+// the phone pings every 25 s and every ping used to write the
+// presence record (~103k writes/month/phone). Now a write only
+// happens when the state actually changes (connect/disconnect/
+// assist on/off — session start/end still signal immediately)
+// or once a minute as a freshness heartbeat. Max age grows to
+// 180 s to match: 60 s throttle + 25 s ping + margin, so a live
+// phone never looks stale and a dead one ages out in ~3 min.
+const PRESENCE_WRITE_THROTTLE_MS = 60_000;
+const PRESENCE_MAX_AGE_MS = 180_000; // stale record flips to offline
 const WATCH_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 
 // Frame size and rate ceilings (F-08, Worker side). Until now the
@@ -102,6 +111,7 @@ export class RelayRoom {
     this.sockets = new Map(); // role -> WebSocket
     this.rateBuckets = new Map(); // WebSocket -> {tokens, updatedAt}
     this.watchId = null;
+    this.lastPresenceWrite = null; // {online, assist, at} throttle
     // After hibernation the DO instance is recreated but its sockets
     // survive: restore the role map from the persisted attachments,
     // otherwise a peer that connected earlier looks "offline".
@@ -137,6 +147,14 @@ export class RelayRoom {
   updatePresence(online, assist = false) {
     const stub = this.presenceStub();
     if (!stub) return;
+    const nextAssist = online === true && assist === true;
+    const now = Date.now();
+    const last = this.lastPresenceWrite;
+    if (last && last.online === online && last.assist === nextAssist &&
+        now - last.at < PRESENCE_WRITE_THROTTLE_MS) {
+      return; // unchanged state inside the throttle window
+    }
+    this.lastPresenceWrite = { online, assist: nextAssist, at: now };
     const p = stub.fetch(new Request("http://internal/internal/presence", {
       method: "POST",
       headers: {

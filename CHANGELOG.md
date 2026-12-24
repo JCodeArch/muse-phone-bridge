@@ -1,5 +1,26 @@
 # Changelog
 
+## Não lançado — toque na barra inferior do app alvo (2026-12-24)
+
+- Sintoma real na Shopee (#247): dump da HomeActivity até
+  y=2545 numa tela física 1280x2772; `tap 1150 2620`/`2650`
+  (aba "Eu", na barra inferior) voltava
+  `action_blocked/out_of_bounds` e `tap 1150 2500` acertava o
+  produto acima da barra.
+- Causa raiz: `screenSize()` usava `resources.displayMetrics`
+  do serviço de acessibilidade, que devolve a área útil SEM
+  as system bars — menor que a tela física, excluindo a barra
+  inferior do app alvo do limite de coordenadas.
+- Correção: `TapBoundsPolicy` — limites = tela física menos os
+  insets das barras do sistema (status bar e barra de
+  navegação/gestos), via `maximumWindowMetrics` (API 30+) ou
+  `getRealMetrics` + dimensões do sistema. Barra inferior do
+  app alcançável; toque nas system bars continua recusado.
+  Vale para tap, swipe e checagem de nó visível.
+- Prova: `test_tap_bounds.py` 24/24 (aba "Eu" aceita, system
+  bars e fora-da-tela recusados), suíte completa verde. Só o
+  aparelho prova o toque real na barra da Shopee.
+
 ## Não lançado — ícone da nav bar acompanhando o círculo (2026-12-23)
 
 - Sintoma no aparelho (#246, print do Jonathas: "Os ícones não

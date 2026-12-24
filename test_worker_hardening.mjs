@@ -396,7 +396,7 @@ async function presenceFull(env, watchId) {
   // Expiração: registro velho = online false E assist false
   const watchRoom = env3.rooms.get("watch:" + WATCH);
   await watchRoom.state.storage.put("presence",
-    { online: true, assist: true, updated_at: Date.now() - 121_000 });
+    { online: true, assist: true, updated_at: Date.now() - 181_000 });
   p = await presenceFull(env3, WATCH);
   check("assist: registro expirado = online false, assist false",
     p.online === false && p.assist === false, JSON.stringify(p));
@@ -523,6 +523,30 @@ async function presenceFull(env, watchId) {
     ph3.ws.closed?.[1] === "phone replaced");
   check("phone-join: despejo do phone velho não avisa peer-offline",
     mu3.ws.countOfType("peer-offline") === 0);
+}
+
+// Presenca estrangulada (2026-12-24): ping repetido sem mudanca
+// de estado nao escreve; mudanca (assist on) escreve na hora.
+{
+  const env = makeEnv();
+  const ph = await connect(env, TOKEN);
+  await hello(ph.room, ph.ws, "phone", { watch_id: WATCH });
+  await tick();
+  const watchRoom = env.rooms.get("watch:" + WATCH);
+  let writes = 0;
+  const origPut = watchRoom.state.storage.put;
+  watchRoom.state.storage.put = async (k, v) => { writes++; return origPut(k, v); };
+  for (let i = 0; i < 5; i++) {
+    await send(ph.room, ph.ws, { type: "ping", assist_active: false });
+  }
+  await tick();
+  check("presenca: 5 pings sem mudanca = 0 escritas", writes === 0);
+  await send(ph.room, ph.ws, { type: "ping", assist_active: true });
+  await tick();
+  check("presenca: assist ligou = escreve na hora", writes === 1);
+  await send(ph.room, ph.ws, { type: "ping", assist_active: true });
+  await tick();
+  check("presenca: assist repetido = sem escrita nova", writes === 1);
 }
 
 console.log(`\nRESULTADO: ${failed === 0 ? "PASS" : "FAIL"} (${passed}/${passed + failed} checks)`);

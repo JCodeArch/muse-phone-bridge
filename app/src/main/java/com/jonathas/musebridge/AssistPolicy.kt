@@ -34,7 +34,13 @@ object AssistPolicy {
     // expiração/idle, teto de ações e rate limit de ação.
     const val COOLDOWN_BETWEEN_SESSIONS_MS = 0L
     const val MAX_ACTIONS_PER_SESSION = 150
-    const val MIN_ACTION_INTERVAL_MS = 2_000L
+    // 600 ms (2026-12-24, "tempo de resposta tem que ser mais
+    // rápido"): 2 s fazia cada sequência guiada (ler tela →
+    // tocar → ler) custar 4 s+ só de espera artificial. 600 ms
+    // mantém o anti-spam (teto de 150 ações/sessão, comunicação
+    // com teto próprio e o limite global de 20 comandos/10 s
+    // continuam) e deixa a sequência fluida.
+    const val MIN_ACTION_INTERVAL_MS = 600L
 
     // Dumps de tela (v1: só texto; sem screenshot — Q6 é futuro).
     const val MAX_DUMP_NODES = 200

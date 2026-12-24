@@ -2,12 +2,17 @@ package com.jonathas.musebridge
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -324,8 +329,7 @@ class MuseAssistService : AccessibilityService() {
         }
         val x = params.optInt("x", -1)
         val y = params.optInt("y", -1)
-        val (w, h) = screenSize()
-        if (x < 0 || y < 0 || x >= w || y >= h) {
+        if (!tappableBounds().contains(x, y)) {
             done(AssistBridge.errorResult("action_blocked", "out_of_bounds"))
             return
         }
@@ -435,10 +439,8 @@ class MuseAssistService : AccessibilityService() {
         val x2 = params.optInt("x2", -1)
         val y2 = params.optInt("y2", -1)
         val duration = params.optInt("duration_ms", 300)
-        val (w, h) = screenSize()
-        if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 ||
-            x1 >= w || y1 >= h || x2 >= w || y2 >= h
-        ) {
+        val bounds = tappableBounds()
+        if (!bounds.contains(x1, y1) || !bounds.contains(x2, y2)) {
             done(AssistBridge.errorResult("action_blocked", "out_of_bounds"))
             return
         }
@@ -896,10 +898,7 @@ class MuseAssistService : AccessibilityService() {
         }
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val (w, h) = screenSize()
-        val cx = rect.centerX()
-        val cy = rect.centerY()
-        if (cx < 0 || cy < 0 || cx >= w || cy >= h) {
+        if (!tappableBounds().contains(rect.centerX(), rect.centerY())) {
             return AssistBridge.errorResult("node_not_visible", "out_of_screen")
         }
         val nodePkg = node.packageName?.toString() ?: ""
@@ -998,9 +997,49 @@ class MuseAssistService : AccessibilityService() {
         return AssistPolicy.redactSixDigitCodes(text.take(100))
     }
 
-    private fun screenSize(): Pair<Int, Int> {
-        val dm = resources.displayMetrics
-        return dm.widthPixels to dm.heightPixels
+    /**
+     * Limites tocáveis: tela física menos as barras do sistema.
+     *
+     * NÃO usar resources.displayMetrics aqui: num serviço de
+     * acessibilidade ele devolve a área útil sem as system bars,
+     * menor que a tela física, e a barra inferior do app alvo
+     * (ex.: aba "Eu" da Shopee) ficava fora do limite de tap.
+     * maximumWindowMetrics (API 30+) dá o tamanho físico e os
+     * insets reais das barras; abaixo disso, getRealMetrics +
+     * dimensões do sistema.
+     */
+    private fun tappableBounds(): TapBoundsPolicy.Bounds {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = wm.maximumWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars()
+            )
+            return TapBoundsPolicy.tappableBounds(
+                physicalWidth = metrics.bounds.width(),
+                physicalHeight = metrics.bounds.height(),
+                statusBarInset = insets.top,
+                navigationBarInset = insets.bottom
+            )
+        }
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm?.defaultDisplay?.getRealMetrics(dm)
+        val width = if (dm.widthPixels > 0) dm.widthPixels
+            else resources.displayMetrics.widthPixels
+        val height = if (dm.heightPixels > 0) dm.heightPixels
+            else resources.displayMetrics.heightPixels
+        return TapBoundsPolicy.tappableBounds(
+            physicalWidth = width,
+            physicalHeight = height,
+            statusBarInset = systemDimenPx("status_bar_height"),
+            navigationBarInset = systemDimenPx("navigation_bar_height")
+        )
+    }
+
+    private fun systemDimenPx(name: String): Int {
+        val id = resources.getIdentifier(name, "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 
     /** Callback de gesto: esconde o indicador ~300 ms depois de

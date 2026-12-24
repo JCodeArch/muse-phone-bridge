@@ -980,7 +980,10 @@ class RelayService : Service() {
             ) {
                 sendAssistStart()
             }
-            handler.postDelayed(this, 2_000L)
+            // 500 ms enquanto aguarda ack (2026-12-24): o
+            // ticker é curto (para no ack) e cada ciclo a mais
+            // é espera muda para o usuário.
+            handler.postDelayed(this, 500L)
         }
     }
 
@@ -996,6 +999,10 @@ class RelayService : Service() {
             put("goal", g)
             put("expires_in_s", AssistSession.remainingMs() / 1000)
             put("next_seq", AssistSession.nextSeq())
+            // Marco do pedido para o cliente medir pedido→ack
+            // (latência, 2026-12-24). Só dentro do canal E2E.
+            put("requested_at_ms", AssistSession.requestedAtMs())
+            put("sent_at_ms", System.currentTimeMillis())
         })
         if (sent) {
             lastAssistStartSentAtMs = System.currentTimeMillis()
@@ -1004,7 +1011,10 @@ class RelayService : Service() {
 
     private fun startAssistTransparencyTicker() {
         handler.removeCallbacks(assistTransparencyTicker)
-        handler.postDelayed(assistTransparencyTicker, 2_000L)
+        // Primeiro ciclo imediato: se o Muse já está na sala
+        // com canal pronto, o assist-start sai agora, sem
+        // esperar o primeiro intervalo do ticker.
+        handler.post(assistTransparencyTicker)
     }
 
     private val assistListener = object : AssistSession.Listener {
@@ -1017,6 +1027,7 @@ class RelayService : Service() {
             // o estado. O listener só é chamado depois de `active`
             // virar true, então o supplier lê o valor novo.
             relayClient?.signalAssistState()
+            AssistSession.recordSignalSent()
             acquireScreenWakeLock()
             assistWarnedMask = 0
             lastAssistStartSentAtMs = 0L
@@ -4152,7 +4163,9 @@ class RelayService : Service() {
                         this, sessionId, action, fgPackage, "", "ok"
                     )
                     ActivityLog.log(
-                        this, "Muse confirmou que recebeu o pedido."
+                        this, "Muse confirmou que recebeu o pedido. " +
+                            "Latência: " +
+                            AssistSession.latencySummary() + "."
                     )
                     // Moldura só agora: Muse conectado E pedido
                     // confirmado (2026-12-21).

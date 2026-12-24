@@ -37,7 +37,11 @@ package com.jonathas.musebridge
 object AssistTransparencyPolicy {
 
     /** Reenvio do assist-start até o Muse confirmar. */
-    const val RESEND_INTERVAL_MS = 10_000L
+    // 3 s (2026-12-24): com 10 s, um assist-start perdido no
+    // instante da conexão custava até 10 s de espera muda. O
+    // reenvio imediato na conexão continua sendo o caminho
+    // normal; isto é só a rede de segurança.
+    const val RESEND_INTERVAL_MS = 3_000L
     /** Primeiro aviso "Muse ainda não conectou". */
     const val WARN1_MS = 30_000L
     /** Segundo aviso (escalada, uma vez só). */

@@ -51,9 +51,21 @@ object ScreenDump {
                 if (visited >= MAX_VISITED || out.size >= AssistPolicy.MAX_DUMP_NODES) break
                 val child = node.getChild(i) ?: continue
                 val visible = child.isVisibleToUser
-                if (visible) out.add(child)
+                // Dump enxuto (2026-12-24): nó visível mas vazio e
+                // inerte (sem texto/descrição, não clicável, não
+                // rolável, não editável, não senha) é só ruído —
+                // ocupava o teto de nós/bytes e empurrava o
+                // conteúdo útil para fora do dump. A travessia é
+                // a mesma para coleta e busca por id, então os
+                // ids continuam consistentes.
+                val meaningful = visible && (
+                    !child.text.isNullOrEmpty() ||
+                        !child.contentDescription.isNullOrEmpty() ||
+                        child.isClickable || child.isScrollable ||
+                        child.isEditable || child.isPassword)
+                if (meaningful) out.add(child)
                 walk(child)
-                if (!visible) {
+                if (!meaningful) {
                     try {
                         child.recycle()
                     } catch (_: Exception) { /* já reciclado */ }
