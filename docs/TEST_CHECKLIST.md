@@ -914,6 +914,9 @@ aparelho:
 - [ ] Tocar cada aba: círculo roxo desliza suave até ela, o
   recorte (notch) acompanha, ícone ativo sobe para dentro do
   círculo em branco; inativos em cinza claro na barra escura.
+- [ ] Ícone ativo inteiro e centralizado dentro do círculo
+  (não só um traço cortado — defeito da #246) e acompanhando
+  o círculo durante o deslize, antigo descendo ao mesmo tempo.
 - [ ] Primeira e última aba: recorte não sai da barra nem
   corta o círculo.
 - [ ] Toques rápidos entre abas distantes: animação não trava

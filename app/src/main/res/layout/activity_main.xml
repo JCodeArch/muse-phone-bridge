@@ -1212,13 +1212,20 @@
          (notch) acompanhando; ícones inativos em cinza claro.
          O desenho é da AnimatedNavBarView; os botões por cima
          são views reais (toque >= 48dp, acessibilidade, rótulo).
-         Ícone inativo centrado na barra; o ativo sobe 16dp para
-         o centro do círculo (NavBarGeometry.ICON_LIFT_DP). -->
+         Ícone inativo centrado na barra; o ativo sobe para o
+         centro do círculo acompanhando o deslize
+         (NavBarGeometry.iconCenterX/Y). clipToPadding/
+         clipChildren desligados nas abas e contêineres: com o
+         clip ligado, o paddingTop cortava o ícone elevado e
+         sobrava só um traço dentro do círculo (aparelho,
+         2026-12-23). -->
     <FrameLayout
         android:id="@+id/navBar"
         android:layout_width="match_parent"
         android:layout_height="88dp"
-        android:layout_marginTop="8dp">
+        android:layout_marginTop="8dp"
+        android:clipChildren="false"
+        android:clipToPadding="false">
 
         <com.jonathas.musebridge.AnimatedNavBarView
             android:id="@+id/navBarBackground"
@@ -1228,6 +1235,8 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:orientation="horizontal">
 
             <LinearLayout
@@ -1240,6 +1249,8 @@
                 android:focusable="true"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:paddingTop="34dp"
                 android:paddingBottom="2dp">
 
@@ -1270,6 +1281,8 @@
                 android:focusable="true"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:paddingTop="34dp"
                 android:paddingBottom="2dp">
 
@@ -1300,6 +1313,8 @@
                 android:focusable="true"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:paddingTop="34dp"
                 android:paddingBottom="2dp">
 
@@ -1330,6 +1345,8 @@
                 android:focusable="true"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:paddingTop="34dp"
                 android:paddingBottom="2dp">
 
@@ -1360,6 +1377,8 @@
                 android:focusable="true"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:paddingTop="34dp"
                 android:paddingBottom="2dp">
 

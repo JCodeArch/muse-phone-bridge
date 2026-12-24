@@ -1,5 +1,24 @@
 # Changelog
 
+## Não lançado — ícone da nav bar acompanhando o círculo (2026-12-23)
+
+- Sintoma no aparelho (#246, print do Jonathas: "Os ícones não
+  estão acompanhando"): na aba Arquivos o círculo deslizou mas
+  dentro dele aparecia só um traço branco cortado.
+- Causa raiz: `clipToPadding` (ligado por padrão) do layout da
+  aba cortava o ícone elevado na linha do `paddingTop` (34dp);
+  o ícone subia para o centro do círculo (30dp) mas só a faixa
+  abaixo de 34dp era desenhada.
+- Correção: `clipToPadding`/`clipChildren` desligados nas 5
+  abas e nos contêineres da barra; geometria nova
+  `iconCenterX/Y` — em repouso o ícone ativo fica exatamente
+  no centro do círculo (inteiro, 24dp dentro dos 48dp) e
+  durante o deslize ele acompanha o círculo também na
+  horizontal, com o antigo descendo ao mesmo tempo.
+- Prova: `test_nav_bar.py` 45/45 (centro do ícone = centro do
+  círculo em repouso e convergência no meio do deslize),
+  suíte completa verde. Só o aparelho prova o visual.
+
 ## Não lançado — barra de navegação animada (2026-12-23)
 
 - Pedido do Jonathas com referência visual: barra escura

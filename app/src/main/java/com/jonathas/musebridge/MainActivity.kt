@@ -1605,10 +1605,26 @@ class MainActivity : AppCompatActivity() {
         )
         val density = resources.displayMetrics.density
         val inactive = android.graphics.Color.parseColor("#B8B2C4")
+        // Largura da barra em dp para o ícone acompanhar o círculo
+        // também na horizontal durante o deslize.
+        val barWidthDp = (findViewById<AnimatedNavBarView>(
+            R.id.navBarBackground
+        )?.width ?: 0) / density
         tabs.forEachIndexed { i, (iconId, labelId) ->
             val elevation = NavBarGeometry.elevation(navPosition, i)
             val icon = findViewById<android.widget.ImageView>(iconId)
-            icon.translationY = -NavBarGeometry.ICON_LIFT_DP * density * elevation
+            // Deslocamento a partir do repouso (centro da aba):
+            // ativo = centro do círculo, inteiro e centralizado.
+            // O layout desliga clipToPadding/clipChildren das abas,
+            // senão o paddingTop corta o ícone elevado (defeito
+            // visto no aparelho: sobrava só um traço no círculo).
+            icon.translationX = if (barWidthDp > 0f) {
+                (NavBarGeometry.iconCenterX(navPosition, i, barWidthDp) -
+                    NavBarGeometry.centerX(i, barWidthDp)) * density
+            } else 0f
+            icon.translationY =
+                (NavBarGeometry.iconCenterY(navPosition, i) -
+                    NavBarGeometry.ICON_REST_CENTER_Y_DP) * density
             icon.setColorFilter(
                 NavBarGeometry.lerpColor(
                     inactive, android.graphics.Color.WHITE, elevation

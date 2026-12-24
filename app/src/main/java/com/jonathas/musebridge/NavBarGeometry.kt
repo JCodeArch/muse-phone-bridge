@@ -49,6 +49,12 @@ object NavBarGeometry {
     /** Quanto o ícone ativo sobe (dp) para o centro do círculo. */
     const val ICON_LIFT_DP = 16f
 
+    /** Centro vertical do ícone em repouso (paddingTop 34 + 12). */
+    const val ICON_REST_CENTER_Y_DP = BAR_TOP_DP + ICON_LIFT_DP
+
+    /** Centro vertical do círculo (linha do topo da barra). */
+    const val CIRCLE_CENTER_Y_DP = BAR_TOP_DP
+
     const val ANIMATION_MS = 350L
 
     /** Posição válida sempre dentro das abas existentes. */
@@ -85,6 +91,34 @@ object NavBarGeometry {
      */
     fun elevation(position: Float, index: Int): Float =
         (1f - abs(position - index)).coerceIn(0f, 1f)
+
+    /**
+     * Centro horizontal do ícone [index]: em repouso é o centro da
+     * aba; ao ativar, ele acompanha o círculo que desliza (no meio
+     * do deslize os dois ícones envolvidos convergem para o
+     * círculo, um subindo e o outro descendo). Em repouso no
+     * ativo, é exatamente o centro do círculo.
+     */
+    fun iconCenterX(
+        position: Float, index: Int, widthDp: Float,
+        count: Int = TAB_COUNT
+    ): Float = lerp(
+        centerX(index, widthDp, count),
+        circleCenterX(position, widthDp, count),
+        elevation(position, index)
+    )
+
+    /**
+     * Centro vertical do ícone [index]: repouso na barra
+     * ([ICON_REST_CENTER_Y_DP]) e, ativo, exatamente o centro do
+     * círculo ([CIRCLE_CENTER_Y_DP]) — ícone inteiro e
+     * centralizado dentro do círculo, sem corte.
+     */
+    fun iconCenterY(position: Float, index: Int): Float = lerp(
+        ICON_REST_CENTER_Y_DP,
+        CIRCLE_CENTER_Y_DP,
+        elevation(position, index)
+    )
 
     fun lerp(from: Float, to: Float, fraction: Float): Float =
         from + (to - from) * fraction.coerceIn(0f, 1f)

@@ -61,6 +61,18 @@ def lerp(a, b, f):
     return a + (b - a) * max(0.0, min(1.0, f))
 
 
+BAR_TOP = 30.0
+ICON_REST_Y = BAR_TOP + 16.0
+
+
+def icon_x(p, i, w):
+    return lerp(center_x(i, w), circle_x(p, w), elevation(p, i))
+
+
+def icon_y(p, i):
+    return lerp(ICON_REST_Y, BAR_TOP, elevation(p, i))
+
+
 W = 360.0
 check("centros das 5 abas equidistantes",
       [center_x(i, W) for i in range(5)] == [36, 108, 180, 252, 324])
@@ -83,6 +95,22 @@ check("elevacao no meio do deslize: os dois a meio caminho",
 check("lerp limita a fracao", lerp(0, 10, 2) == 10 and lerp(0, 10, -1) == 0)
 check("circulo cabe sem encostar no vizinho (72dp entre centros)",
       2 * CIRCLE_R < W / TAB_COUNT)
+# Icone acompanhando o circulo (defeito do aparelho 2026-12-23:
+# sobrava so um traco no circulo — clipToPadding cortava o
+# icone elevado; e o icone nao acompanhava o deslize)
+check("icone ativo em repouso = centro do circulo (x)",
+      all(icon_x(i, i, W) == circle_x(i, W) for i in range(5)))
+check("icone ativo em repouso = centro do circulo (y)",
+      all(icon_y(i, i) == BAR_TOP for i in range(5)))
+check("icone inativo em repouso na barra",
+      icon_x(2, 0, W) == center_x(0, W) and icon_y(2, 0) == ICON_REST_Y)
+check("meio do deslize: icones convergem para o circulo",
+      icon_x(2.5, 2, W) == 198 and icon_x(2.5, 3, W) == 234
+      and circle_x(2.5, W) == 216)
+check("meio do deslize: os dois a meia altura",
+      icon_y(2.5, 2) == icon_y(2.5, 3) == (ICON_REST_Y + BAR_TOP) / 2)
+check("icone inteiro dentro do circulo (24dp < 48dp, centrado)",
+      24.0 / 2 < CIRCLE_R and icon_y(2, 2) - 12 >= BAR_TOP - CIRCLE_R)
 
 # 2. Politica pura
 check("geometria pura sem Android", "import android" not in GEO)
@@ -116,8 +144,16 @@ check("alvo de toque altura total (>=48dp)",
 # 5. Fiacao MainActivity
 check("showSection anima a barra", "animateNavBarTo(index)" in MAIN)
 check("estado selecionado acessivel", "isSelected = i == index" in MAIN)
-check("icone sobe com a elevacao",
-      "ICON_LIFT_DP" in MAIN and "translationY" in MAIN)
+check("icone sobe e acompanha o circulo (x e y)",
+      "iconCenterX" in MAIN and "iconCenterY" in MAIN
+      and "translationX" in MAIN and "translationY" in MAIN)
+check("geometria do centro do icone",
+      "fun iconCenterX" in GEO and "fun iconCenterY" in GEO
+      and "ICON_REST_CENTER_Y_DP" in GEO
+      and "CIRCLE_CENTER_Y_DP" in GEO)
+check("sem clip cortando o icone elevado (abas+conteineres)",
+      LAYOUT.count('android:clipToPadding="false"') >= 7
+      and LAYOUT.count('android:clipChildren="false"') >= 7)
 check("icone inativo cinza claro -> branco",
       "#B8B2C4" in MAIN and "Color.WHITE" in MAIN)
 check("animador cancelavel (toque rapido nao trava)",
